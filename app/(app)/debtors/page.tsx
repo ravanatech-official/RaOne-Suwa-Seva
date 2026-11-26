@@ -1,91 +1,214 @@
-import { requireUser } from "@/lib/guards";
-import { prisma } from "@/lib/prisma";
-import { listSellableDrugs } from "@/lib/inventory";
-import { formatMoney } from "@/lib/money";
+"use client";
+
+import { useMemo, useState } from "react";
+import { Banknote, Plus } from "lucide-react";
+import { usePharmacy } from "@/components/firebase-provider";
 import {
-  PageHeader,
+  createCreditDebtor,
+  recordDebtorRepayment,
+} from "@/lib/firestore-service";
+import { formatMoney, fromCents, toCents } from "@/lib/money";
+import { DebtorRecord, FIELD_LIMITS } from "@/lib/pharmacy-types";
+import {
+  Button,
   Card,
-  Table,
-  Th,
-  Td,
-  Badge,
+  DialogModal,
   EmptyState,
+  Input,
+  PageHeader,
+  Select,
+  StatusText,
+  Table,
+  Td,
+  Th,
 } from "@/components/ui";
-import { AddDebtorButton, RepayButton } from "./debtor-forms";
 
-export default async function DebtorsPage() {
-  await requireUser();
-  const [debtors, drugs] = await Promise.all([
-    prisma.debtor.findMany({ orderBy: { createdAt: "desc" } }),
-    listSellableDrugs(),
-  ]);
-
-  const active = debtors.filter((d) => !d.settled);
-  const settled = debtors.filter((d) => d.settled);
-  const totalOutstanding = active.reduce(
-    (s, d) => s + (d.amountOwed - d.deposit),
-    0,
+export default function DebtorsPage() {
+  const { user, profile, debtors, drugsWithStock, settings } = usePharmacy();
+  const sellableDrugs = useMemo(
+    () => drugsWithStock.filter((d) => d.available > 0 && d.price > 0),
+    [drugsWithStock],
   );
+
+  const active = useMemo(() => debtors.filter((d) => !d.settled), [debtors]);
+  const settled = useMemo(() => debtors.filter((d) => d.settled), [debtors]);
+  const totalOutstanding = useMemo(
+    () => active.reduce((s, d) => s + Math.max(0, d.amountOwed - d.deposit), 0),
+    [active],
+  );
+
+  const [nowMs] = useState(() => Date.now());
+  const [addOpen, setAddOpen] = useState(false);
+  const [repayTarget, setRepayTarget] = useState<DebtorRecord | null>(null);
+
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [drugId, setDrugId] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [deposit, setDeposit] = useState("0");
+  const [dueDate, setDueDate] = useState("");
+  const [repayAmount, setRepayAmount] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  function openAdd() {
+    setDrugId(sellableDrugs[0]?.id ?? "");
+    setName("");
+    setPhone("");
+    setQuantity("1");
+    setDeposit("0");
+    setDueDate("");
+    setError(null);
+    setAddOpen(true);
+  }
+
+  function openRepay(d: DebtorRecord) {
+    setRepayTarget(d);
+    setRepayAmount(String(fromCents(d.amountOwed - d.deposit)));
+    setError(null);
+  }
+
+  async function handleAdd(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+    setError(null);
+
+    const qty = Number(quantity);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      setError("Quantity must be a positive whole number.");
+      return;
+    }
+
+    let depositCents: number;
+    try {
+      depositCents = toCents(deposit || "0");
+    } catch {
+      setError("Enter a valid deposit amount.");
+      return;
+    }
+
+    setPending(true);
+    try {
+      const actorName = profile
+        ? `${profile.firstName} ${profile.lastName}`
+        : user.email || "Staff";
+      await createCreditDebtor(
+        { uid: user.uid, name: actorName },
+        {
+          name,
+          phone,
+          drugId,
+          quantity: qty,
+          depositCents,
+          dueDate: dueDate ? new Date(dueDate) : null,
+        },
+      );
+      setAddOpen(false);
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message === "INSUFFICIENT_STOCK"
+          ? "Not enough sellable FEFO stock for this credit sale."
+          : err instanceof Error
+            ? err.message
+            : "Could not add credit account.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function handleRepay(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !repayTarget) return;
+    setError(null);
+
+    let amtCents: number;
+    try {
+      amtCents = toCents(repayAmount);
+      if (amtCents <= 0) throw new Error("zero");
+    } catch {
+      setError("Enter a positive repayment amount.");
+      return;
+    }
+
+    setPending(true);
+    try {
+      const actorName = profile
+        ? `${profile.firstName} ${profile.lastName}`
+        : user.email || "Staff";
+      await recordDebtorRepayment(
+        { uid: user.uid, name: actorName },
+        repayTarget.id,
+        amtCents,
+      );
+      setRepayTarget(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Repayment failed.");
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
     <>
       <PageHeader
-        title="Debtors"
-        subtitle={`${active.length} active · ${formatMoney(totalOutstanding)} outstanding`}
+        title="Debtors & Credit Ledger"
+        subtitle={`${active.length} active · ${formatMoney(totalOutstanding, settings.currency)} outstanding`}
         action={
-          <AddDebtorButton
-            drugs={drugs.map((d) => ({
-              id: d.id,
-              name: d.name,
-              available: d.available,
-              unit: d.unit,
-              price: d.price,
-            }))}
-          />
+          <Button onClick={openAdd} disabled={sellableDrugs.length === 0}>
+            <Plus className="h-4 w-4" />
+            New Credit Sale
+          </Button>
         }
       />
 
       <Card className="mb-6">
-        <div className="border-b border-gray-100 px-4 py-3 font-medium text-gray-900">
-          Active debtors
+        <div className="border-b border-slate-100 px-5 py-3.5 text-sm font-semibold text-slate-900">
+          Active Credit Accounts
         </div>
         {active.length === 0 ? (
-          <EmptyState message="No outstanding debts. 🎉" />
+          <EmptyState message="No outstanding customer credit balances." />
         ) : (
           <Table>
             <thead>
               <tr>
                 <Th>Customer</Th>
-                <Th>Drug</Th>
+                <Th>Medicine</Th>
                 <Th>Owed</Th>
                 <Th>Paid</Th>
                 <Th>Balance</Th>
-                <Th>Due</Th>
+                <Th>Due Date</Th>
                 <Th className="text-right">Action</Th>
               </tr>
             </thead>
             <tbody>
               {active.map((d) => {
                 const balance = d.amountOwed - d.deposit;
-                const overdue = d.dueDate && d.dueDate < new Date();
+                const overdue = d.dueDate && d.dueDate.getTime() < nowMs;
                 return (
-                  <tr key={d.id}>
-                    <Td className="font-medium text-gray-900">
-                      {d.name}
-                      <span className="block text-xs text-gray-400">{d.phone}</span>
-                    </Td>
-                    <Td className="text-gray-500">
-                      {d.drugName} × {d.quantity}
-                    </Td>
-                    <Td>{formatMoney(d.amountOwed)}</Td>
-                    <Td>{formatMoney(d.deposit)}</Td>
-                    <Td className="font-medium text-red-600">{formatMoney(balance)}</Td>
+                  <tr key={d.id} className="hover:bg-slate-50/60">
                     <Td>
+                      <p className="font-medium text-slate-900">{d.name}</p>
+                      <p className="text-xs text-slate-500">{d.phone}</p>
+                    </Td>
+                    <Td className="text-xs text-slate-600">
+                      {d.drugName} x{d.quantity}
+                    </Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {formatMoney(d.amountOwed, settings.currency)}
+                    </Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {formatMoney(d.deposit, settings.currency)}
+                    </Td>
+                    <Td className="font-mono text-xs font-semibold text-red-700 tabular-nums">
+                      {formatMoney(balance, settings.currency)}
+                    </Td>
+                    <Td className="text-xs tabular-nums">
                       {d.dueDate ? (
                         overdue ? (
-                          <Badge tone="red">
-                            {d.dueDate.toLocaleDateString()}
-                          </Badge>
+                          <StatusText tone="danger">
+                            Overdue ({d.dueDate.toLocaleDateString()})
+                          </StatusText>
                         ) : (
                           d.dueDate.toLocaleDateString()
                         )
@@ -94,7 +217,15 @@ export default async function DebtorsPage() {
                       )}
                     </Td>
                     <Td className="text-right">
-                      <RepayButton id={d.id} outstanding={balance} />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => openRepay(d)}
+                        className="px-3 py-1.5 text-xs"
+                      >
+                        <Banknote className="h-3.5 w-3.5" />
+                        Record Payment
+                      </Button>
                     </Td>
                   </tr>
                 );
@@ -106,28 +237,30 @@ export default async function DebtorsPage() {
 
       {settled.length > 0 && (
         <Card>
-          <div className="border-b border-gray-100 px-4 py-3 font-medium text-gray-900">
-            Settled
+          <div className="border-b border-slate-100 px-5 py-3.5 text-sm font-semibold text-slate-900">
+            Settled Accounts ({settled.length})
           </div>
           <Table>
             <thead>
               <tr>
                 <Th>Customer</Th>
-                <Th>Drug</Th>
-                <Th>Amount</Th>
+                <Th>Medicine</Th>
+                <Th>Total Paid</Th>
                 <Th>Status</Th>
               </tr>
             </thead>
             <tbody>
               {settled.map((d) => (
                 <tr key={d.id}>
-                  <Td className="font-medium text-gray-900">{d.name}</Td>
-                  <Td className="text-gray-500">
-                    {d.drugName} × {d.quantity}
+                  <Td className="font-medium text-slate-900">{d.name}</Td>
+                  <Td className="text-xs text-slate-600">
+                    {d.drugName} x{d.quantity}
                   </Td>
-                  <Td>{formatMoney(d.amountOwed)}</Td>
+                  <Td className="font-mono text-xs tabular-nums">
+                    {formatMoney(d.amountOwed, settings.currency)}
+                  </Td>
                   <Td>
-                    <Badge tone="green">Paid</Badge>
+                    <StatusText tone="success">Settled</StatusText>
                   </Td>
                 </tr>
               ))}
@@ -135,6 +268,132 @@ export default async function DebtorsPage() {
           </Table>
         </Card>
       )}
+
+      <DialogModal
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        title="New Credit Sale"
+      >
+        <form onSubmit={handleAdd} className="space-y-3.5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="Customer name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={FIELD_LIMITS.customerNameMax}
+              required
+            />
+            <Input
+              label="Phone"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              maxLength={FIELD_LIMITS.phoneMax}
+              required
+            />
+          </div>
+          <Select
+            label="Medicine"
+            value={drugId}
+            onChange={(e) => setDrugId(e.target.value)}
+          >
+            {sellableDrugs.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name} ({d.available} {d.unit} @{" "}
+                {formatMoney(d.price, settings.currency)})
+              </option>
+            ))}
+          </Select>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="Quantity"
+              type="number"
+              min="1"
+              step="1"
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value)}
+              required
+            />
+            <Input
+              label={`Initial deposit (${settings.currency})`}
+              type="number"
+              min="0"
+              step="0.01"
+              value={deposit}
+              onChange={(e) => setDeposit(e.target.value)}
+            />
+          </div>
+          <Input
+            label="Due date (optional)"
+            type="date"
+            value={dueDate}
+            onChange={(e) => setDueDate(e.target.value)}
+          />
+          {error && (
+            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setAddOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={pending}>
+              {pending ? "Saving..." : "Record Credit Sale"}
+            </Button>
+          </div>
+        </form>
+      </DialogModal>
+
+      <DialogModal
+        open={Boolean(repayTarget)}
+        onClose={() => setRepayTarget(null)}
+        title={`Record Payment · ${repayTarget?.name ?? ""}`}
+        maxWidth="max-w-sm"
+      >
+        <form onSubmit={handleRepay} className="space-y-3.5">
+          {repayTarget && (
+            <p className="text-xs text-slate-500">
+              Remaining balance:{" "}
+              <span className="font-mono font-semibold text-slate-900">
+                {formatMoney(
+                  repayTarget.amountOwed - repayTarget.deposit,
+                  settings.currency,
+                )}
+              </span>
+            </p>
+          )}
+          <Input
+            label={`Repayment amount (${settings.currency})`}
+            type="number"
+            min="0.01"
+            step="0.01"
+            value={repayAmount}
+            onChange={(e) => setRepayAmount(e.target.value)}
+            required
+          />
+          {error && (
+            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setRepayTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={pending}>
+              {pending ? "Posting..." : "Confirm Repayment"}
+            </Button>
+          </div>
+        </form>
+      </DialogModal>
     </>
   );
 }

@@ -1,0 +1,25 @@
+{
+  "firestore": {
+    "database": "suwaseva-db",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "hosting": {
+    "site": "raone-suwa-seva",
+    "public": "public",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "run": {
+          "serviceId": "raone-suwa-seva",
+          "region": "asia-southeast1"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+.git
+.github
+.next
+node_modules
+e2e
+prisma/*.db
+prisma/*.db-journal
+playwright-report
+test-results
+.env
+.env.*
+!.env.example
+*.log

@@ -1,0 +1,233 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Staff user profile and role assignment for RaOne Suwa Seva",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pfno": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["MANAGER", "PHARMACIST"]
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "pfno", "firstName", "lastName", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Pharmaceutical vendor or distributor",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "location": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Drug": {
+      "title": "Drug",
+      "description": "Medicine catalog item with pricing in integer cents",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "genericName": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 64 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "form": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "price": { "type": "integer" },
+        "reorderLevel": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "form", "unit", "price", "reorderLevel", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StockBatch": {
+      "title": "StockBatch",
+      "description": "Received inventory batch tracked for FEFO expiry control",
+      "type": "object",
+      "properties": {
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "batchNo": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "integer" },
+        "remaining": { "type": "integer" },
+        "buyingPrice": { "type": "integer" },
+        "sellingPrice": { "type": "integer" },
+        "expiryDate": { "type": "string", "format": "date-time" },
+        "quarantined": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drugId", "drugName", "supplierId", "supplierName", "quantity", "remaining", "buyingPrice", "sellingPrice", "expiryDate", "quarantined", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Point of sale receipt header",
+      "type": "object",
+      "properties": {
+        "serial": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "total": { "type": "integer" },
+        "paid": { "type": "integer" },
+        "discount": { "type": "integer" },
+        "balance": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "CARD", "DIGITAL"] },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "itemCount": { "type": "integer" },
+        "soldBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "soldByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["serial", "total", "paid", "discount", "balance", "paymentMethod", "itemCount", "soldBy", "soldByName", "createdAt"]
+    },
+    "SaleItem": {
+      "title": "SaleItem",
+      "description": "Immutable line item snapshot inside a sale",
+      "type": "object",
+      "properties": {
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "integer" },
+        "price": { "type": "integer" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 }
+      },
+      "required": ["drugId", "drugName", "quantity", "price", "unit"]
+    },
+    "Debtor": {
+      "title": "Debtor",
+      "description": "Credit customer ledger entry",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "integer" },
+        "amountOwed": { "type": "integer" },
+        "deposit": { "type": "integer" },
+        "settled": { "type": "boolean" },
+        "dueDate": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "drugId", "drugName", "quantity", "amountOwed", "deposit", "settled", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Append-only operational and security audit event",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "action", "description", "createdAt"]
+    },
+    "PharmacySettings": {
+      "title": "PharmacySettings",
+      "description": "Global RaOne Suwa Seva configuration",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lowStockThreshold": { "type": "integer" },
+        "expiryAlertDays": { "type": "integer" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyName", "appName", "currency", "branchName", "lowStockThreshold", "expiryAlertDays", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Staff accounts indexed by Firebase Auth UID"
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Pharmaceutical suppliers"
+    },
+    "/drugs/{drugId}": {
+      "schema": { "$ref": "#/entities/Drug" },
+      "description": "Medicine catalog items"
+    },
+    "/stocks/{stockId}": {
+      "schema": { "$ref": "#/entities/StockBatch" },
+      "description": "Inventory batches with expiry dates"
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "POS sale headers"
+    },
+    "/sales/{saleId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/SaleItem" },
+      "description": "Line items belonging to a sale"
+    },
+    "/debtors/{debtorId}": {
+      "schema": { "$ref": "#/entities/Debtor" },
+      "description": "Credit customer balances"
+    },
+    "/auditEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only operational audit log"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PharmacySettings" },
+      "description": "Pharmacy branding and localization settings"
+    }
+  }
+}

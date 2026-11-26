@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach, beforeEach } from "vitest";
-import { toCents, fromCents, formatMoney } from "../money";
+import { toCents, tryToCents, fromCents, formatMoney } from "../money";
 
 describe("toCents", () => {
   it("converts a decimal string to integer cents", () => {
@@ -42,6 +42,12 @@ describe("toCents", () => {
   it("accepts the exact ceiling amount", () => {
     expect(toCents(10_000_000)).toBe(1_000_000_000);
   });
+
+  it("tryToCents returns null instead of throwing on invalid input", () => {
+    expect(tryToCents(-10)).toBeNull();
+    expect(tryToCents(99_999_999)).toBeNull();
+    expect(tryToCents("12.34")).toBe(1234);
+  });
 });
 
 describe("fromCents", () => {
@@ -70,15 +76,16 @@ describe("formatMoney", () => {
     else process.env.NEXT_PUBLIC_CURRENCY = originalCurrency;
   });
 
-  it("formats cents with two decimal places", () => {
-    expect(formatMoney(1250)).toBe("KSh 12.50");
+  it("formats cents with global default USD currency and two decimal places", () => {
+    expect(formatMoney(1250)).toBe("USD 12.50");
   });
 
-  it("pads whole amounts to two decimals", () => {
-    expect(formatMoney(500)).toBe("KSh 5.00");
+  it("supports explicit currency override such as LKR or KSh", () => {
+    expect(formatMoney(500, "LKR")).toBe("LKR 5.00");
+    expect(formatMoney(500, "KSh")).toBe("KSh 5.00");
   });
 
   it("falls back to 0 for non-finite input instead of throwing", () => {
-    expect(formatMoney(NaN)).toBe("KSh 0.00");
+    expect(formatMoney(NaN)).toBe("USD 0.00");
   });
 });

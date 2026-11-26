@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyC7WWfls56qBV_9jmaAx6BtLh_BkL6GI1U",
+  "authDomain": "ravanatek.firebaseapp.com",
+  "databaseURL": "https://ravanatek-default-rtdb.firebaseio.com",
+  "projectId": "ravanatek",
+  "storageBucket": "ravanatek.firebasestorage.app",
+  "messagingSenderId": "939944415589",
+  "appId": "1:939944415589:web:fdbd8a544e5f566a36918c",
+  "measurementId": "G-3776P0TRK3",
+  "firestoreDatabaseId": "suwaseva-db"
+}

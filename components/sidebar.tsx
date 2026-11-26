@@ -3,49 +3,71 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import {
+  Activity,
+  BarChart3,
+  Boxes,
+  CreditCard,
+  History,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Pill,
+  Settings,
+  ShieldPlus,
+  ShoppingBag,
+  Truck,
+  Users,
+  X,
+} from "lucide-react";
 import { clsx } from "@/lib/clsx";
-import { logout } from "@/app/(app)/actions";
+import { usePharmacy } from "./firebase-provider";
 
-type NavItem = { href: string; label: string; icon: string; managerOnly?: boolean };
-type NavGroup = { title: string; items: NavItem[] };
+type NavItem = {
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  managerOnly?: boolean;
+};
 
-const GROUPS: NavGroup[] = [
+const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
-    title: "Main",
+    title: "Operations",
     items: [
-      { href: "/dashboard", label: "Dashboard", icon: "📊" },
-      { href: "/pos", label: "Point of Sale", icon: "🧾" },
-      { href: "/debtors", label: "Debtors", icon: "🪙" },
+      { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
+      { href: "/pos", label: "Point of Sale", icon: ShoppingBag },
+      { href: "/debtors", label: "Debtors", icon: CreditCard },
     ],
   },
   {
     title: "Inventory",
     items: [
-      { href: "/drugs", label: "Drugs", icon: "💊" },
-      { href: "/stock", label: "Stock", icon: "📦" },
-      { href: "/suppliers", label: "Suppliers", icon: "🚚", managerOnly: true },
+      { href: "/drugs", label: "Drugs Catalog", icon: Pill },
+      { href: "/stock", label: "Stock & FEFO", icon: Boxes },
+      { href: "/suppliers", label: "Suppliers", icon: Truck, managerOnly: true },
     ],
   },
   {
-    title: "Insights & Admin",
+    title: "Governance",
     items: [
-      { href: "/reports", label: "Reports", icon: "📈" },
-      { href: "/staff", label: "Staff", icon: "👥", managerOnly: true },
+      { href: "/reports", label: "Reports", icon: BarChart3 },
+      { href: "/audit", label: "Audit Trail", icon: History, managerOnly: true },
+      { href: "/staff", label: "Staff & Access", icon: Users, managerOnly: true },
+      { href: "/settings", label: "Settings", icon: Settings, managerOnly: true },
     ],
   },
 ];
 
-export function Sidebar({
-  role,
-  name,
-}: {
-  role: "MANAGER" | "PHARMACIST";
-  name: string;
-}) {
+export function Sidebar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const initials = name
-    .split(" ")
+  const { profile, user, isManager, settings, logout } = usePharmacy();
+
+  const fullName = profile
+    ? `${profile.firstName} ${profile.lastName}`
+    : user?.displayName || user?.email || "Staff";
+  const initials = fullName
+    .split(/\s+/)
     .map((p) => p[0])
     .slice(0, 2)
     .join("")
@@ -54,48 +76,66 @@ export function Sidebar({
   return (
     <>
       {/* Mobile top bar */}
-      <div className="flex items-center justify-between border-b border-gray-200 bg-white px-4 py-3 md:hidden no-print">
-        <span className="flex items-center gap-2 font-semibold">
-          <span className="text-xl">💊</span> Pharmacy POS
-        </span>
+      <div className="no-print flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-white">
+            <ShieldPlus className="h-4 w-4" />
+          </div>
+          <span className="text-sm font-semibold text-slate-900">
+            {settings.appName}
+          </span>
+        </div>
         <button
           onClick={() => setOpen((o) => !o)}
-          className="rounded-lg p-1.5 text-2xl hover:bg-gray-100"
-          aria-label="Toggle menu"
+          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+          aria-label="Toggle navigation"
         >
-          ☰
+          {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
       </div>
 
       <aside
         className={clsx(
-          "no-print flex w-64 shrink-0 flex-col border-r border-gray-200 bg-white md:sticky md:top-0 md:h-screen",
+          "no-print flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:h-screen",
           open ? "block" : "hidden md:flex",
         )}
       >
-        <div className="flex items-center gap-3 border-b border-gray-100 px-5 py-5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 text-xl shadow-sm">
-            💊
+        {/* Brand Header */}
+        <div className="border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-600 text-white">
+              <ShieldPlus className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold tracking-tight text-slate-900">
+                {settings.appName}
+              </p>
+              <p className="truncate text-xs text-slate-500">
+                {settings.companyName}
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="font-semibold leading-tight text-gray-900">Pharmacy POS</p>
-            <p className="text-xs text-gray-400">Inventory & Sales</p>
+          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+            <Activity className="h-3 w-3 text-brand-600" />
+            <span className="truncate">{settings.branchName}</span>
           </div>
         </div>
 
+        {/* Navigation */}
         <nav className="flex-1 space-y-5 overflow-y-auto p-3">
-          {GROUPS.map((group) => {
-            const items = group.items.filter(
-              (i) => !i.managerOnly || role === "MANAGER",
+          {NAV_GROUPS.map((group) => {
+            const visible = group.items.filter(
+              (item) => !item.managerOnly || isManager,
             );
-            if (items.length === 0) return null;
+            if (visible.length === 0) return null;
             return (
               <div key={group.title}>
-                <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
+                <p className="px-3 pb-1.5 text-xs font-medium text-slate-400">
                   {group.title}
                 </p>
                 <div className="space-y-0.5">
-                  {items.map((item) => {
+                  {visible.map((item) => {
+                    const Icon = item.icon;
                     const active =
                       pathname === item.href ||
                       pathname.startsWith(item.href + "/");
@@ -105,16 +145,18 @@ export function Sidebar({
                         href={item.href}
                         onClick={() => setOpen(false)}
                         className={clsx(
-                          "relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition",
+                          "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition whitespace-nowrap",
                           active
                             ? "bg-brand-50 text-brand-700"
-                            : "text-gray-600 hover:bg-gray-50",
+                            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900",
                         )}
                       >
-                        {active && (
-                          <span className="absolute left-0 top-1/2 h-5 -translate-y-1/2 rounded-r border-l-2 border-brand-600" />
-                        )}
-                        <span className="text-base">{item.icon}</span>
+                        <Icon
+                          className={clsx(
+                            "h-4 w-4 shrink-0",
+                            active ? "text-brand-600" : "text-slate-400",
+                          )}
+                        />
                         {item.label}
                       </Link>
                     );
@@ -125,23 +167,29 @@ export function Sidebar({
           })}
         </nav>
 
-        <div className="border-t border-gray-100 p-3">
+        {/* User Profile & Sign Out */}
+        <div className="border-t border-slate-100 p-3">
           <div className="mb-2 flex items-center gap-3 rounded-lg px-2 py-2">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-100 text-sm font-semibold text-brand-700">
-              {initials}
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
+              {initials || "RS"}
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-gray-900">{name}</p>
-              <p className="text-xs text-gray-400">
-                {role === "MANAGER" ? "Manager" : "Pharmacist"}
+              <p className="truncate text-sm font-medium text-slate-900">
+                {fullName}
+              </p>
+              <p className="truncate text-xs text-slate-500">
+                {isManager ? "Manager" : "Pharmacist"} · {profile?.pfno || "SSO"}
               </p>
             </div>
           </div>
-          <form action={logout}>
-            <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-600 transition hover:bg-red-50">
-              <span>⏏</span> Sign out
-            </button>
-          </form>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-600 transition hover:bg-red-50"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            Sign out
+          </button>
         </div>
       </aside>
     </>

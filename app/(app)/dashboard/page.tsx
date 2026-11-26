@@ -1,185 +1,399 @@
+"use client";
+
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { requireUser } from "@/lib/guards";
-import { prisma } from "@/lib/prisma";
-import { listDrugsWithStock, LOW_STOCK_THRESHOLD } from "@/lib/inventory";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Boxes,
+  Clock,
+  CreditCard,
+  DollarSign,
+  PackageX,
+  Pill,
+  Receipt,
+  Sparkles,
+  TrendingUp,
+} from "lucide-react";
+import { usePharmacy } from "@/components/firebase-provider";
+import { seedStarterPharmacyCatalog } from "@/lib/firestore-service";
 import { formatMoney } from "@/lib/money";
-import { PageHeader, Card, Badge } from "@/components/ui";
+import { Button, Card, PageHeader, StatusText } from "@/components/ui";
 
-const SOON_DAYS = 30;
-
-function StatCard({
+function KpiCard({
   label,
   value,
-  icon,
+  sub,
+  icon: Icon,
   href,
-  tone,
+  tone = "default",
 }: {
   label: string;
   value: string;
-  icon: string;
+  sub?: string;
+  icon: React.ComponentType<{ className?: string }>;
   href?: string;
-  tone?: "red" | "amber";
+  tone?: "default" | "warning" | "danger";
 }) {
-  const accent =
-    tone === "red"
+  const iconStyle =
+    tone === "danger"
       ? "bg-red-50 text-red-600"
-      : tone === "amber"
+      : tone === "warning"
         ? "bg-amber-50 text-amber-600"
         : "bg-brand-50 text-brand-600";
-  const valueColor =
-    tone === "red" ? "text-red-600" : tone === "amber" ? "text-amber-600" : "text-gray-900";
-  const body = (
-    <Card className="flex items-center gap-4 p-5 transition hover:shadow-md">
-      <div className={`flex h-11 w-11 items-center justify-center rounded-xl text-xl ${accent}`}>
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <p className="text-sm text-gray-500">{label}</p>
-        <p className={`mt-0.5 truncate text-xl font-semibold ${valueColor}`}>{value}</p>
+  const valueStyle =
+    tone === "danger"
+      ? "text-red-700"
+      : tone === "warning"
+        ? "text-amber-700"
+        : "text-slate-900";
+
+  const content = (
+    <Card className="p-4 transition hover:border-slate-300">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-slate-500">{label}</p>
+          <p className={`mt-1.5 truncate text-xl font-semibold tabular-nums ${valueStyle}`}>
+            {value}
+          </p>
+          {sub && <p className="mt-1 truncate text-xs text-slate-400">{sub}</p>}
+        </div>
+        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconStyle}`}>
+          <Icon className="h-4 w-4" />
+        </div>
       </div>
     </Card>
   );
-  return href ? <Link href={href}>{body}</Link> : body;
+
+  return href ? <Link href={href}>{content}</Link> : content;
 }
 
-export default async function DashboardPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ denied?: string }>;
-}) {
-  const user = await requireUser();
-  const { denied } = await searchParams;
+export default function DashboardPage() {
+  const {
+    user,
+    profile,
+    isManager,
+    settings,
+    drugsWithStock,
+    stocks,
+    sales,
+    debtors,
+  } = usePharmacy();
+  const [nowMs] = useState(() => Date.now());
+  const [seeding, setSeeding] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
 
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-  const soon = new Date();
-  soon.setDate(soon.getDate() + SOON_DAYS);
+  const metrics = useMemo(() => {
+    const startOfToday = new Date(nowMs);
+    startOfToday.setHours(0, 0, 0, 0);
+    const soonMs = nowMs + settings.expiryAlertDays * 86_400_000;
 
-  const [drugs, todaySales, allTimeAgg, recentSales, debtors, expiringSoon] =
-    await Promise.all([
-      listDrugsWithStock(),
-      prisma.sale.aggregate({
-        _sum: { total: true },
-        _count: true,
-        where: { createdAt: { gte: startOfToday } },
-      }),
-      prisma.sale.aggregate({ _sum: { total: true }, _count: true }),
-      prisma.sale.findMany({
-        orderBy: { createdAt: "desc" },
-        take: 6,
-        include: { soldBy: true, _count: { select: { items: true } } },
-      }),
-      prisma.debtor.findMany({ where: { settled: false } }),
-      prisma.stock.count({
-        where: { remaining: { gt: 0 }, expiryDate: { gt: new Date(), lte: soon } },
-      }),
-    ]);
+    let todayRevenue = 0;
+    let todayCount = 0;
+    let allTimeRevenue = 0;
+    for (const s of sales) {
+      allTimeRevenue += s.total;
+      if (s.createdAt >= startOfToday) {
+        todayRevenue += s.total;
+        todayCount += 1;
+      }
+    }
 
-  const outOfStock = drugs.filter((d) => d.available <= 0).length;
-  const lowStock = drugs.filter(
-    (d) => d.available > 0 && d.available <= LOW_STOCK_THRESHOLD,
-  ).length;
-  const outstanding = debtors.reduce((s, d) => s + (d.amountOwed - d.deposit), 0);
-  const expiredDrugs = drugs.filter((d) => d.expiredQty > 0).length;
+    const activeDebtors = debtors.filter((d) => !d.settled);
+    const outstandingDebt = activeDebtors.reduce(
+      (sum, d) => sum + Math.max(0, d.amountOwed - d.deposit),
+      0,
+    );
+
+    const outOfStock = drugsWithStock.filter((d) => d.available <= 0).length;
+    const lowStock = drugsWithStock.filter(
+      (d) =>
+        d.available > 0 &&
+        d.available <= (d.reorderLevel || settings.lowStockThreshold),
+    ).length;
+    const expiredDrugs = drugsWithStock.filter((d) => d.expiredQty > 0).length;
+    const expiringSoonBatches = stocks.filter(
+      (b) =>
+        !b.quarantined &&
+        b.remaining > 0 &&
+        b.expiryDate.getTime() > nowMs &&
+        b.expiryDate.getTime() <= soonMs,
+    ).length;
+
+    // 7-day revenue series
+    const days: { label: string; total: number }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const dayStart = new Date();
+      dayStart.setHours(0, 0, 0, 0);
+      dayStart.setDate(dayStart.getDate() - i);
+      const dayEnd = new Date(dayStart);
+      dayEnd.setHours(23, 59, 59, 999);
+      const daySum = sales
+        .filter((s) => s.createdAt >= dayStart && s.createdAt <= dayEnd)
+        .reduce((acc, s) => acc + s.total, 0);
+      days.push({
+        label: dayStart.toLocaleDateString(undefined, { weekday: "short" }),
+        total: daySum,
+      });
+    }
+    const maxDay = Math.max(1, ...days.map((d) => d.total));
+
+    return {
+      todayRevenue,
+      todayCount,
+      allTimeRevenue,
+      outstandingDebt,
+      activeDebtorsCount: activeDebtors.length,
+      outOfStock,
+      lowStock,
+      expiredDrugs,
+      expiringSoonBatches,
+      days,
+      maxDay,
+    };
+  }, [sales, debtors, drugsWithStock, stocks, settings, nowMs]);
+
+  async function handleSeed() {
+    if (!user) return;
+    setSeeding(true);
+    setSeedError(null);
+    try {
+      await seedStarterPharmacyCatalog({
+        uid: user.uid,
+        name: profile ? `${profile.firstName} ${profile.lastName}` : user.email || "Manager",
+      });
+    } catch (e) {
+      setSeedError(e instanceof Error ? e.message : "Failed to initialize catalog.");
+    } finally {
+      setSeeding(false);
+    }
+  }
 
   return (
     <>
       <PageHeader
-        title={`Welcome, ${user.firstName}`}
-        subtitle="Here's how your pharmacy is doing today"
+        title={`Welcome, ${profile?.firstName || user?.displayName?.split(" ")[0] || "Team"}`}
+        subtitle={`${settings.appName} · ${settings.branchName} · Currency ${settings.currency}`}
+        action={
+          <>
+            {isManager && drugsWithStock.length === 0 && (
+              <Button onClick={() => void handleSeed()} disabled={seeding}>
+                <Sparkles className="h-4 w-4" />
+                {seeding ? "Loading Catalog..." : "Load Starter Catalog"}
+              </Button>
+            )}
+            <Link
+              href="/pos"
+              className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-700"
+            >
+              Open POS Terminal
+              <ArrowUpRight className="h-4 w-4" />
+            </Link>
+          </>
+        }
       />
 
-      {denied && (
-        <div className="mb-4 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          That section is restricted to managers.
-        </div>
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="Today's sales"
-          icon="💰"
-          value={formatMoney(todaySales._sum.total ?? 0)}
-        />
-        <StatCard label="Transactions today" icon="🧾" value={String(todaySales._count)} />
-        <StatCard
-          label="All-time revenue"
-          icon="📈"
-          value={formatMoney(allTimeAgg._sum.total ?? 0)}
-        />
-        <StatCard
-          label="Outstanding debt"
-          icon="🪙"
-          value={formatMoney(outstanding)}
-          href="/debtors"
-          tone={outstanding > 0 ? "amber" : undefined}
-        />
-        <StatCard label="Drugs in catalog" icon="💊" value={String(drugs.length)} href="/drugs" />
-        <StatCard
-          label="Out of stock"
-          icon="🚫"
-          value={String(outOfStock)}
-          href="/drugs"
-          tone={outOfStock > 0 ? "red" : undefined}
-        />
-        <StatCard
-          label="Low stock"
-          icon="⚠️"
-          value={String(lowStock)}
-          href="/drugs"
-          tone={lowStock > 0 ? "amber" : undefined}
-        />
-        <StatCard
-          label="Expiring ≤30 days"
-          icon="⏳"
-          value={String(expiringSoon)}
-          href="/stock"
-          tone={expiringSoon > 0 ? "amber" : undefined}
-        />
-      </div>
-
-      {(outOfStock > 0 || expiredDrugs > 0 || lowStock > 0) && (
-        <Card className="mt-6 border-amber-200 bg-amber-50 p-4">
-          <h3 className="mb-2 font-medium text-amber-900">⚠ Attention needed</h3>
-          <ul className="space-y-1 text-sm text-amber-800">
-            {outOfStock > 0 && <li>• {outOfStock} drug(s) are out of stock — reorder soon.</li>}
-            {lowStock > 0 && <li>• {lowStock} drug(s) are running low.</li>}
-            {expiredDrugs > 0 && (
-              <li>• {expiredDrugs} drug(s) have expired stock that cannot be sold.</li>
-            )}
-          </ul>
+      {seedError && (
+        <Card className="mb-4 border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
+          {seedError}
         </Card>
       )}
 
+      {/* KPI Strip */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard
+          label="Today's Revenue"
+          icon={DollarSign}
+          value={formatMoney(metrics.todayRevenue, settings.currency)}
+          sub={`${metrics.todayCount} completed sale(s)`}
+        />
+        <KpiCard
+          label="Transactions Today"
+          icon={Receipt}
+          value={String(metrics.todayCount)}
+          sub="Live counter volume"
+          href="/reports"
+        />
+        <KpiCard
+          label="All-Time Revenue"
+          icon={TrendingUp}
+          value={formatMoney(metrics.allTimeRevenue, settings.currency)}
+          sub={`${sales.length} total receipts`}
+          href="/reports"
+        />
+        <KpiCard
+          label="Outstanding Credit"
+          icon={CreditCard}
+          value={formatMoney(metrics.outstandingDebt, settings.currency)}
+          sub={`${metrics.activeDebtorsCount} open account(s)`}
+          href="/debtors"
+          tone={metrics.outstandingDebt > 0 ? "warning" : "default"}
+        />
+        <KpiCard
+          label="Catalog SKUs"
+          icon={Pill}
+          value={String(drugsWithStock.length)}
+          sub="Active formulary items"
+          href="/drugs"
+        />
+        <KpiCard
+          label="Out of Stock"
+          icon={PackageX}
+          value={String(metrics.outOfStock)}
+          sub="Zero sellable units"
+          href="/drugs"
+          tone={metrics.outOfStock > 0 ? "danger" : "default"}
+        />
+        <KpiCard
+          label="Low Stock Alerts"
+          icon={AlertTriangle}
+          value={String(metrics.lowStock)}
+          sub="At or below reorder level"
+          href="/drugs"
+          tone={metrics.lowStock > 0 ? "warning" : "default"}
+        />
+        <KpiCard
+          label={`Expiring <= ${settings.expiryAlertDays}d`}
+          icon={Clock}
+          value={String(metrics.expiringSoonBatches)}
+          sub="FEFO priority batches"
+          href="/stock"
+          tone={metrics.expiringSoonBatches > 0 ? "warning" : "default"}
+        />
+      </div>
+
+      {/* Analytics + Operational Attention */}
+      <div className="mt-6 grid gap-6 lg:grid-cols-3">
+        <Card className="p-5 lg:col-span-2">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                7-Day Revenue Trajectory
+              </h2>
+              <p className="text-xs text-slate-500">
+                Daily point-of-sale gross receipts ({settings.currency})
+              </p>
+            </div>
+            <Link
+              href="/reports"
+              className="text-xs font-medium text-brand-700 hover:underline"
+            >
+              Full reports
+            </Link>
+          </div>
+          <div className="flex h-44 items-end gap-3 pt-4">
+            {metrics.days.map((day) => {
+              const heightPct = Math.max(
+                4,
+                Math.round((day.total / metrics.maxDay) * 100),
+              );
+              return (
+                <div
+                  key={day.label}
+                  className="flex flex-1 flex-col items-center gap-2"
+                >
+                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    {day.total > 0 ? formatMoney(day.total, settings.currency) : "—"}
+                  </span>
+                  <div className="flex h-28 w-full items-end">
+                    <div
+                      style={{ height: `${heightPct}%` }}
+                      className={`w-full rounded-t-md transition-all ${
+                        day.total > 0 ? "bg-brand-600" : "bg-slate-100"
+                      }`}
+                    />
+                  </div>
+                  <span className="text-xs font-medium text-slate-600">
+                    {day.label}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-base font-semibold text-slate-900">
+              Clinical &amp; Stock Watch
+            </h2>
+            <Boxes className="h-4 w-4 text-slate-400" />
+          </div>
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <span className="text-slate-600">Out of stock items</span>
+              <StatusText tone={metrics.outOfStock > 0 ? "danger" : "success"}>
+                {metrics.outOfStock > 0 ? `${metrics.outOfStock} critical` : "Healthy"}
+              </StatusText>
+            </div>
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <span className="text-slate-600">Low stock threshold</span>
+              <StatusText tone={metrics.lowStock > 0 ? "warning" : "success"}>
+                {metrics.lowStock > 0 ? `${metrics.lowStock} reorder` : "Healthy"}
+              </StatusText>
+            </div>
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <span className="text-slate-600">Expiring batches</span>
+              <StatusText tone={metrics.expiringSoonBatches > 0 ? "warning" : "success"}>
+                {metrics.expiringSoonBatches > 0
+                  ? `${metrics.expiringSoonBatches} batches`
+                  : "None soon"}
+              </StatusText>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600">Expired shelf stock</span>
+              <StatusText tone={metrics.expiredDrugs > 0 ? "danger" : "success"}>
+                {metrics.expiredDrugs > 0
+                  ? `${metrics.expiredDrugs} blocked`
+                  : "Clean"}
+              </StatusText>
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      {/* Recent Sales */}
       <Card className="mt-6">
-        <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
-          <h3 className="font-medium text-gray-900">Recent sales</h3>
-          <Link href="/reports" className="text-sm text-brand-600 hover:underline">
-            View reports →
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+          <h2 className="text-base font-semibold text-slate-900">Recent Sales</h2>
+          <Link
+            href="/reports"
+            className="text-xs font-medium text-brand-700 hover:underline"
+          >
+            View all transactions
           </Link>
         </div>
-        {recentSales.length === 0 ? (
-          <p className="px-4 py-8 text-center text-sm text-gray-400">No sales yet.</p>
+        {sales.length === 0 ? (
+          <div className="px-5 py-10 text-center text-sm text-slate-400">
+            No sales recorded in suwaseva-db yet. Open the Point of Sale terminal to
+            process the first transaction.
+          </div>
         ) : (
-          <ul className="divide-y divide-gray-50">
-            {recentSales.map((s) => (
-              <li key={s.id} className="flex items-center justify-between px-4 py-3 text-sm">
-                <div>
-                  <span className="font-medium text-gray-900">{s.serial}</span>
-                  <span className="ml-2 text-gray-400">
-                    {s._count.items} item(s) ·{" "}
-                    {s.soldBy ? `${s.soldBy.firstName}` : "—"}
+          <div className="divide-y divide-slate-100">
+            {sales.slice(0, 6).map((s) => (
+              <div
+                key={s.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm"
+              >
+                <div className="min-w-0">
+                  <span className="font-mono text-xs font-semibold text-slate-900">
+                    {s.serial}
+                  </span>
+                  <span className="ml-2 text-xs text-slate-500">
+                    {s.itemCount} item(s) · {s.paymentMethod} · {s.soldByName}
                   </span>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-gray-400">
-                    {s.createdAt.toLocaleDateString()}
+                <div className="flex items-center gap-4">
+                  <span className="text-xs text-slate-400 tabular-nums">
+                    {s.createdAt.toLocaleString()}
                   </span>
-                  <Badge tone="blue">{formatMoney(s.total)}</Badge>
+                  <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                    {formatMoney(s.total, settings.currency)}
+                  </span>
                 </div>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
       </Card>
     </>

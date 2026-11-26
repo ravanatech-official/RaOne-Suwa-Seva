@@ -1,12 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand-50: #eef6ff;
-  --color-brand-100: #d9eaff;
-  --color-brand-500: #2f7df6;
-  --color-brand-600: #1f6ae0;
-  --color-brand-700: #1a57b8;
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --color-brand-50: #f0fdfa;
+  --color-brand-100: #ccfbf1;
+  --color-brand-500: #14b8a6;
+  --color-brand-600: #0d9488;
+  --color-brand-700: #0f766e;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono-jet), ui-monospace, SFMono-Regular, monospace;
 }
 
 html,
@@ -15,23 +16,27 @@ body {
 }
 
 body {
-  background: #f6f7f9;
-  color: #1a1d23;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-::selection {
-  background: var(--color-brand-100);
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Consistent, subtle focus ring for keyboard users */
+::selection {
+  background: var(--color-brand-100);
+  color: #0f172a;
+}
+
 :focus-visible {
-  outline: 2px solid var(--color-brand-500);
+  outline: 2px solid var(--color-brand-600);
   outline-offset: 2px;
 }
 
-/* Hide everything except the receipt when printing */
 @media print {
   body * {
     visibility: hidden;

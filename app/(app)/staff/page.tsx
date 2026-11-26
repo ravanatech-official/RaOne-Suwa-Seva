@@ -1,83 +1,297 @@
-import { requireManager } from "@/lib/guards";
-import { prisma } from "@/lib/prisma";
-import {
-  PageHeader,
-  Card,
-  Table,
-  Th,
-  Td,
-  Badge,
-  EmptyState,
-} from "@/components/ui";
-import { AddStaffButton, EditStaffButton } from "./staff-form";
-import { toggleStaffActive } from "./actions";
+"use client";
 
-export default async function StaffPage() {
-  const me = await requireManager();
-  const staff = await prisma.user.findMany({ orderBy: { createdAt: "asc" } });
+import { useState } from "react";
+import { Edit3, ShieldCheck, UserCheck, UserX } from "lucide-react";
+import { ManagerGuard } from "@/components/auth-gate";
+import { usePharmacy } from "@/components/firebase-provider";
+import { updateStaffMember } from "@/lib/firestore-service";
+import { FIELD_LIMITS, UserProfile, UserRole } from "@/lib/pharmacy-types";
+import {
+  Button,
+  Card,
+  DialogModal,
+  EmptyState,
+  Input,
+  PageHeader,
+  Select,
+  StatusText,
+  Table,
+  Td,
+  Th,
+} from "@/components/ui";
+
+function StaffView() {
+  const { user, profile, staff } = usePharmacy();
+  const [editing, setEditing] = useState<UserProfile | null>(null);
+  const [pfno, setPfno] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [role, setRole] = useState<UserRole>("PHARMACIST");
+  const [phone, setPhone] = useState("");
+  const [active, setActive] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const actorName = profile
+    ? `${profile.firstName} ${profile.lastName}`
+    : user?.email || "Manager";
+
+  function openEdit(member: UserProfile) {
+    setEditing(member);
+    setPfno(member.pfno);
+    setFirstName(member.firstName);
+    setLastName(member.lastName);
+    setRole(member.role);
+    setPhone(member.phone || "");
+    setActive(member.active);
+    setError(null);
+  }
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !editing) return;
+    if (editing.uid === user.uid && (!active || role !== "MANAGER")) {
+      setError("You cannot demote or deactivate your own active Manager account.");
+      return;
+    }
+    setError(null);
+    setPending(true);
+    try {
+      await updateStaffMember({ uid: user.uid, name: actorName }, editing.uid, {
+        pfno,
+        firstName,
+        lastName,
+        role,
+        phone,
+        active,
+      });
+      setEditing(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update staff member.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function quickToggleActive(member: UserProfile) {
+    if (!user || member.uid === user.uid) return;
+    setPending(true);
+    try {
+      await updateStaffMember({ uid: user.uid, name: actorName }, member.uid, {
+        pfno: member.pfno,
+        firstName: member.firstName,
+        lastName: member.lastName,
+        role: member.role,
+        phone: member.phone,
+        active: !member.active,
+      });
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
     <>
       <PageHeader
-        title="Staff"
-        subtitle="Manage who can use the system"
-        action={<AddStaffButton />}
+        title="Staff & Access Control"
+        subtitle="Role-based access governance backed by Firestore security rules"
       />
+
+      <Card className="mb-6 border-brand-200 bg-brand-50/40 p-4">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-700" />
+          <div className="text-xs leading-relaxed text-slate-700">
+            <p className="font-semibold text-slate-900">
+              Zero-Trust Staff Onboarding
+            </p>
+            <p className="mt-0.5">
+              Ask new pharmacists to sign in once at <span className="font-mono">/login</span> using
+              Google SSO or a verified Email &amp; Password. Their profile appears here
+              automatically as <span className="font-medium">Pending</span> until a Manager
+              assigns their Staff No. (PFNO), role, and activates their access.
+            </p>
+          </div>
+        </div>
+      </Card>
+
       <Card>
         {staff.length === 0 ? (
-          <EmptyState message="No staff yet." />
+          <EmptyState message="No staff profiles registered in suwaseva-db yet." />
         ) : (
           <Table>
             <thead>
               <tr>
-                <Th>Name</Th>
-                <Th>Staff no.</Th>
+                <Th>Staff Member</Th>
+                <Th>Staff No.</Th>
                 <Th>Role</Th>
                 <Th>Status</Th>
                 <Th className="text-right">Actions</Th>
               </tr>
             </thead>
             <tbody>
-              {staff.map((u) => (
-                <tr key={u.id}>
-                  <Td className="font-medium text-gray-900">
-                    {u.firstName} {u.lastName}
-                    {u.id === me.id && (
-                      <span className="ml-2 text-xs text-gray-400">(you)</span>
-                    )}
-                  </Td>
-                  <Td>{u.pfno}</Td>
-                  <Td>
-                    <Badge tone={u.role === "MANAGER" ? "blue" : "gray"}>
-                      {u.role === "MANAGER" ? "Manager" : "Pharmacist"}
-                    </Badge>
-                  </Td>
-                  <Td>
-                    {u.active ? (
-                      <Badge tone="green">Active</Badge>
-                    ) : (
-                      <Badge tone="red">Disabled</Badge>
-                    )}
-                  </Td>
-                  <Td className="text-right">
-                    <div className="flex items-center justify-end gap-3">
-                      <EditStaffButton staff={u} />
-                      {u.id !== me.id && (
-                        <form action={toggleStaffActive} className="inline">
-                          <input type="hidden" name="id" value={u.id} />
-                          <button className="text-sm font-medium text-gray-500 hover:underline">
-                            {u.active ? "Disable" : "Enable"}
+              {staff.map((u) => {
+                const isSelf = u.uid === user?.uid;
+                return (
+                  <tr key={u.uid} className="hover:bg-slate-50/60">
+                    <Td>
+                      <p className="font-medium text-slate-900">
+                        {u.firstName} {u.lastName}
+                        {isSelf && (
+                          <span className="ml-2 font-mono text-[11px] text-brand-600">
+                            (you)
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {u.email}
+                        {u.phone ? ` · ${u.phone}` : ""}
+                      </p>
+                    </Td>
+                    <Td className="font-mono text-xs">{u.pfno}</Td>
+                    <Td>
+                      <StatusText tone={u.role === "MANAGER" ? "success" : "neutral"}>
+                        {u.role === "MANAGER" ? "Manager" : "Pharmacist"}
+                      </StatusText>
+                    </Td>
+                    <Td>
+                      <StatusText tone={u.active ? "success" : "warning"}>
+                        {u.active ? "Active" : "Pending / Disabled"}
+                      </StatusText>
+                    </Td>
+                    <Td className="text-right">
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(u)}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => void quickToggleActive(u)}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
+                              u.active
+                                ? "text-amber-700 hover:bg-amber-50"
+                                : "text-emerald-700 hover:bg-emerald-50"
+                            }`}
+                          >
+                            {u.active ? (
+                              <>
+                                <UserX className="h-3.5 w-3.5" />
+                                Disable
+                              </>
+                            ) : (
+                              <>
+                                <UserCheck className="h-3.5 w-3.5" />
+                                Activate
+                              </>
+                            )}
                           </button>
-                        </form>
-                      )}
-                    </div>
-                  </Td>
-                </tr>
-              ))}
+                        )}
+                      </div>
+                    </Td>
+                  </tr>
+                );
+              })}
             </tbody>
           </Table>
         )}
       </Card>
+
+      <DialogModal
+        open={Boolean(editing)}
+        onClose={() => setEditing(null)}
+        title="Edit Staff Profile & Role"
+      >
+        {editing && (
+          <form onSubmit={handleSave} className="space-y-3.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="First name"
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                maxLength={FIELD_LIMITS.firstNameMax}
+                required
+              />
+              <Input
+                label="Last name"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                maxLength={FIELD_LIMITS.lastNameMax}
+                required
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input
+                label="Staff No. (PFNO)"
+                value={pfno}
+                onChange={(e) => setPfno(e.target.value)}
+                maxLength={FIELD_LIMITS.pfnoMax}
+                required
+              />
+              <Select
+                label="System Role"
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+                disabled={editing.uid === user?.uid}
+              >
+                <option value="PHARMACIST">Pharmacist</option>
+                <option value="MANAGER">Manager</option>
+              </Select>
+            </div>
+
+            <Input
+              label="Phone (optional)"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              maxLength={FIELD_LIMITS.phoneMax}
+            />
+
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={active}
+                disabled={editing.uid === user?.uid}
+                onChange={(e) => setActive(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Account active (permits clinical &amp; POS access)
+            </label>
+
+            {error && (
+              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {error}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setEditing(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={pending}>
+                {pending ? "Saving..." : "Save Staff Profile"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </DialogModal>
     </>
+  );
+}
+
+export default function StaffPage() {
+  return (
+    <ManagerGuard>
+      <StaffView />
+    </ManagerGuard>
   );
 }

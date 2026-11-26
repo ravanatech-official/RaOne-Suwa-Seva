@@ -1,0 +1,79 @@
+name: Deploy RaOne Suwa Seva (Cloud Run + Firebase)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GCP_PROJECT_ID: ravanatek
+  GCP_REGION: asia-southeast1
+  CLOUD_RUN_SERVICE: raone-suwa-seva
+  FIREBASE_DATABASE_ID: suwaseva-db
+  HOSTING_SITE: raone-suwa-seva
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint code & Firestore rules
+        run: npm run lint && npx eslint firestore.rules
+      - name: Type-check
+        run: npm run typecheck
+      - name: Unit & Security Invariant Tests
+        run: npm test
+      - name: Build Next.js standalone
+        run: npm run build
+
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.GCP_SA_KEY != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Deploy Cloud Run (Zero-Cost scale-to-zero)
+        run: |
+          gcloud run deploy "${{ env.CLOUD_RUN_SERVICE }}" \
+            --source=. \
+            --region="${{ env.GCP_REGION }}" \
+            --platform=managed \
+            --allow-unauthenticated \
+            --min-instances=0 \
+            --max-instances=2 \
+            --memory=512Mi \
+            --cpu=1 \
+            --cpu-throttling \
+            --concurrency=80 \
+            --timeout=60 \
+            --set-env-vars="NODE_ENV=production,NEXT_PUBLIC_CURRENCY=USD,NEXT_PUBLIC_FIREBASE_PROJECT_ID=${{ env.GCP_PROJECT_ID }},NEXT_PUBLIC_FIREBASE_DATABASE_ID=${{ env.FIREBASE_DATABASE_ID }}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Deploy Firestore Rules, Indexes & Firebase Hosting
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+        run: |
+          npx --yes firebase-tools@latest deploy \
+            --only firestore,hosting:${{ env.HOSTING_SITE }} \
+            --project="${{ env.GCP_PROJECT_ID }}"

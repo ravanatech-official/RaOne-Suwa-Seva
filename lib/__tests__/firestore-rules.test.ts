@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * Static verification test suite for firestore.rules against the
+ * Eight Pillars and "Dirty Dozen" security invariants in security_spec.md.
+ */
+describe("firestore.rules security invariants", () => {
+  const rules = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
+
+  it("enforces rules_version 2 and default-deny safety net", () => {
+    expect(rules).toContain("rules_version = '2';");
+    expect(rules).toMatch(/match \/\{document=\*\*\}[\s\S]*allow read, write: if false;/);
+  });
+
+  it("enforces verified emails and database-backed RBAC (never custom claims)", () => {
+    expect(rules).toContain("request.auth.token.email_verified == true");
+    expect(rules).not.toContain("request.auth.token.role");
+    expect(rules).not.toContain("request.auth.token.admin");
+    expect(rules).toContain("staffDoc().role == 'MANAGER'");
+    expect(rules).toContain("staffDoc().active == true");
+  });
+
+  it("covers all collections from firebase-blueprint.json", () => {
+    const blueprint = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), "firebase-blueprint.json"), "utf8"),
+    );
+    const collections = Object.keys(blueprint.firestore).map((p) => p.split("/")[1]);
+    for (const col of new Set(collections)) {
+      expect(rules).toContain(`match /${col}/`);
+    }
+  });
+
+  it("enforces isValidId, strict keys hasAll/hasOnly, server timestamps, and terminal locks", () => {
+    expect(rules).toContain("function isValidId(id)");
+    expect(rules).toContain("data.keys().hasAll(");
+    expect(rules).toContain("data.keys().hasOnly(");
+    expect(rules).toContain("request.time");
+    expect(rules).toContain("existing().settled == false");
+    expect(rules).toContain("existsAfter(");
+    expect(rules).toContain("getAfter(");
+    expect(rules).toContain("affectedKeys().hasOnly(");
+  });
+
+  it("blocks shadow fields, non-admin audit deletion, and unprivileged list queries", () => {
+    expect(rules).toMatch(/match \/auditEvents\/\{eventId\}[\s\S]*allow update, delete: if false;/);
+    expect(rules).not.toMatch(/allow list:\s*if isSignedIn\(\);/);
+    expect(rules).not.toMatch(/allow read:\s*if isSignedIn\(\);/);
+  });
+});

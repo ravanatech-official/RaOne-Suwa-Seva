@@ -1,0 +1,364 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isBootstrapOwner() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'hello.ravanatech@gmail.com' ||
+        request.auth.token.email == 'roshineef@gmail.com'
+      );
+    }
+    function staffExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function staffDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isActiveStaff() {
+      return isVerifiedUser() && staffExists() && staffDoc().active == true;
+    }
+    function isAdmin() {
+      return isBootstrapOwner() || (isActiveStaff() && staffDoc().role == 'MANAGER');
+    }
+    function isStaffOrOwner() {
+      return isBootstrapOwner() || isActiveStaff();
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'pfno', 'firstName', 'lastName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'pfno', 'firstName', 'lastName', 'email', 'role', 'phone', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.pfno is string && data.pfno.size() >= 1 && data.pfno.size() <= 32
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 64
+        && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 64
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (data.role == 'MANAGER' || data.role == 'PHARMACIST')
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['name', 'phone', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'email', 'address', 'location', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 120))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDrug(data) {
+      return data.keys().hasAll(['name', 'form', 'unit', 'price', 'reorderLevel', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'genericName', 'category', 'barcode', 'form', 'unit', 'price', 'reorderLevel', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && (!('genericName' in data) || (data.genericName is string && data.genericName.size() <= 140))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 64))
+        && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64))
+        && data.form is string && data.form.size() >= 1 && data.form.size() <= 40
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24
+        && data.price is int && data.price >= 0 && data.price <= 1000000000
+        && data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 100000
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStock(data) {
+      return data.keys().hasAll(['drugId', 'drugName', 'supplierId', 'supplierName', 'quantity', 'remaining', 'buyingPrice', 'sellingPrice', 'expiryDate', 'quarantined', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['drugId', 'drugName', 'supplierId', 'supplierName', 'batchNo', 'quantity', 'remaining', 'buyingPrice', 'sellingPrice', 'expiryDate', 'quarantined', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.drugId)
+        && data.drugName is string && data.drugName.size() >= 1 && data.drugName.size() <= 140
+        && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && (!('batchNo' in data) || (data.batchNo is string && data.batchNo.size() <= 64))
+        && data.quantity is int && data.quantity > 0 && data.quantity <= 1000000
+        && data.remaining is int && data.remaining >= 0 && data.remaining <= data.quantity
+        && data.buyingPrice is int && data.buyingPrice >= 0 && data.buyingPrice <= 1000000000
+        && data.sellingPrice is int && data.sellingPrice > 0 && data.sellingPrice <= 1000000000
+        && data.expiryDate is timestamp
+        && data.quarantined is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll(['serial', 'total', 'paid', 'discount', 'balance', 'paymentMethod', 'itemCount', 'soldBy', 'soldByName', 'createdAt'])
+        && data.keys().hasOnly(['serial', 'total', 'paid', 'discount', 'balance', 'paymentMethod', 'customerName', 'itemCount', 'soldBy', 'soldByName', 'createdAt'])
+        && data.serial is string && data.serial.size() >= 1 && data.serial.size() <= 48
+        && data.total is int && data.total >= 0 && data.total <= 1000000000
+        && data.paid is int && data.paid >= 0 && data.paid <= 1000000000
+        && data.discount is int && data.discount >= 0 && data.discount <= data.total
+        && data.balance is int
+        && data.balance == (data.paid + data.discount - data.total)
+        && (data.paymentMethod == 'CASH' || data.paymentMethod == 'CARD' || data.paymentMethod == 'DIGITAL')
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120))
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100
+        && isValidId(data.soldBy)
+        && data.soldByName is string && data.soldByName.size() >= 1 && data.soldByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSaleItem(data) {
+      return data.keys().hasAll(['drugId', 'drugName', 'quantity', 'price', 'unit'])
+        && data.keys().hasOnly(['drugId', 'drugName', 'quantity', 'price', 'unit'])
+        && isValidId(data.drugId)
+        && data.drugName is string && data.drugName.size() >= 1 && data.drugName.size() <= 140
+        && data.quantity is int && data.quantity > 0 && data.quantity <= 100000
+        && data.price is int && data.price >= 0 && data.price <= 1000000000
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24;
+    }
+
+    function isValidDebtor(data) {
+      return data.keys().hasAll(['name', 'phone', 'drugId', 'drugName', 'quantity', 'amountOwed', 'deposit', 'settled', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'drugId', 'drugName', 'quantity', 'amountOwed', 'deposit', 'settled', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
+        && isValidId(data.drugId)
+        && data.drugName is string && data.drugName.size() >= 1 && data.drugName.size() <= 140
+        && data.quantity is int && data.quantity > 0 && data.quantity <= 100000
+        && data.amountOwed is int && data.amountOwed > 0 && data.amountOwed <= 1000000000
+        && data.deposit is int && data.deposit >= 0 && data.deposit <= data.amountOwed
+        && data.settled is bool
+        && data.settled == (data.deposit >= data.amountOwed)
+        && (!('dueDate' in data) || data.dueDate is timestamp)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditEvent(data) {
+      return data.keys().hasAll(['userId', 'userName', 'action', 'description', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'userName', 'action', 'description', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 48
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['companyName', 'appName', 'currency', 'branchName', 'lowStockThreshold', 'expiryAlertDays', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['companyName', 'appName', 'currency', 'branchName', 'lowStockThreshold', 'expiryAlertDays', 'updatedBy', 'updatedAt'])
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 80
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 8
+        && data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 120
+        && data.lowStockThreshold is int && data.lowStockThreshold >= 1 && data.lowStockThreshold <= 10000
+        && data.expiryAlertDays is int && data.expiryAlertDays >= 1 && data.expiryAlertDays <= 365
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Connection check document (authenticated read only)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Staff Profiles (PII protected: self or Manager/Owner only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerifiedUser() && (existing().uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().uid == userId) ||
+          (isBootstrapOwner() && incoming().uid == request.auth.uid && userId == request.auth.uid && incoming().email == request.auth.token.email) ||
+          (incoming().uid == request.auth.uid && userId == request.auth.uid && incoming().email == request.auth.token.email && incoming().role == 'PHARMACIST' && incoming().active == false)
+        );
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'phone', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // Suppliers (Active staff can read; Manager-only writes)
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner() && existing().createdBy is string;
+      allow create: if isValidId(supplierId)
+        && isAdmin()
+        && isValidSupplier(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(supplierId)
+        && isAdmin()
+        && isValidSupplier(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'location', 'updatedAt']);
+      allow delete: if isValidId(supplierId) && isAdmin();
+    }
+
+    // Drugs catalog (Active staff can read; Manager-only writes)
+    match /drugs/{drugId} {
+      allow get: if isValidId(drugId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner() && existing().createdBy is string;
+      allow create: if isValidId(drugId)
+        && isAdmin()
+        && isValidDrug(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(drugId)
+        && isAdmin()
+        && isValidDrug(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'genericName', 'category', 'barcode', 'form', 'unit', 'price', 'reorderLevel', 'updatedAt']);
+      allow delete: if isValidId(drugId) && isAdmin();
+    }
+
+    // Stock batches (Manager creates/deletes/quarantines; active staff can decrement remaining atomically during POS/Debtor transactions)
+    match /stocks/{stockId} {
+      allow get: if isValidId(stockId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner() && existing().drugId is string;
+      allow create: if isValidId(stockId)
+        && isAdmin()
+        && isValidStock(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/drugs/$(incoming().drugId))
+        && exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId));
+      allow update: if isValidId(stockId)
+        && isStaffOrOwner()
+        && isValidStock(incoming())
+        && incoming().drugId == existing().drugId
+        && incoming().supplierId == existing().supplierId
+        && incoming().quantity == existing().quantity
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().quarantined == false &&
+            incoming().remaining < existing().remaining &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['remaining', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(stockId) && isAdmin();
+    }
+
+    // Sales (Append-only ledger; immutable after creation except by Admin)
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner() && existing().soldBy is string;
+      allow create: if isValidId(saleId)
+        && isStaffOrOwner()
+        && isValidSale(incoming())
+        && incoming().soldBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(saleId) && isAdmin();
+
+      // Master Gate for sale line items
+      match /items/{itemId} {
+        allow get: if isValidId(saleId) && isValidId(itemId) && isStaffOrOwner();
+        allow list: if isValidId(saleId) && isStaffOrOwner() && existing().drugId is string;
+        allow create: if isValidId(saleId)
+          && isValidId(itemId)
+          && isStaffOrOwner()
+          && isValidSaleItem(incoming())
+          && existsAfter(/databases/$(database)/documents/sales/$(saleId))
+          && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.soldBy == request.auth.uid;
+        allow update, delete: if isValidId(saleId) && isValidId(itemId) && isAdmin();
+      }
+    }
+
+    // Debtors (Credit ledger with terminal settled lock)
+    match /debtors/{debtorId} {
+      allow get: if isValidId(debtorId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner() && existing().createdBy is string;
+      allow create: if isValidId(debtorId)
+        && isStaffOrOwner()
+        && isValidDebtor(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/drugs/$(incoming().drugId));
+      allow update: if isValidId(debtorId)
+        && isStaffOrOwner()
+        && isValidDebtor(incoming())
+        && incoming().drugId == existing().drugId
+        && incoming().amountOwed == existing().amountOwed
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().settled == false &&
+            incoming().deposit >= existing().deposit &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['deposit', 'settled', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(debtorId) && isAdmin();
+    }
+
+    // Audit Events (Strictly append-only; Manager/Owner read)
+    match /auditEvents/{eventId} {
+      allow get: if isValidId(eventId) && isAdmin();
+      allow list: if isAdmin() && existing().userId is string;
+      allow create: if isValidId(eventId)
+        && isStaffOrOwner()
+        && isValidAuditEvent(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Global Settings (Staff can read currency/branch config; Manager/Owner writes)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner() && existing().updatedBy is string;
+      allow create, update: if isValidId(settingId)
+        && isAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

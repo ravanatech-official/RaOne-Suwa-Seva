@@ -1,97 +1,448 @@
-import { requireUser } from "@/lib/guards";
-import { listDrugsWithStock, LOW_STOCK_THRESHOLD } from "@/lib/inventory";
-import { formatMoney } from "@/lib/money";
+"use client";
+
+import { useMemo, useState } from "react";
+import { Edit3, Plus, Search, Trash2 } from "lucide-react";
+import { usePharmacy } from "@/components/firebase-provider";
+import { removeDrug, saveDrug } from "@/lib/firestore-service";
+import { formatMoney, fromCents, toCents } from "@/lib/money";
 import {
-  PageHeader,
+  DRUG_CATEGORIES,
+  DRUG_FORMS,
+  DrugWithLiveStock,
+  FIELD_LIMITS,
+} from "@/lib/pharmacy-types";
+import {
+  Button,
   Card,
-  Table,
-  Th,
-  Td,
-  Badge,
+  ConfirmDialog,
+  DialogModal,
   EmptyState,
+  Input,
+  PageHeader,
+  Select,
+  StatusText,
+  Table,
+  Td,
+  Th,
 } from "@/components/ui";
-import { AddDrugButton, EditDrugButton } from "./drug-form";
-import { DeleteButton } from "@/components/delete-button";
-import { deleteDrug } from "./actions";
 
-function expiryBadge(d: { available: number; nearestExpiry: Date | null; expiredQty: number }) {
-  if (d.available <= 0) return <Badge tone="red">Out of stock</Badge>;
-  if (d.available <= LOW_STOCK_THRESHOLD) return <Badge tone="amber">Low stock</Badge>;
-  return <Badge tone="green">In stock</Badge>;
-}
+export default function DrugsPage() {
+  const { user, profile, isManager, drugsWithStock, settings } = usePharmacy();
 
-export default async function DrugsPage() {
-  const user = await requireUser();
-  const drugs = await listDrugsWithStock();
-  const isManager = user.role === "MANAGER";
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "IN" | "LOW" | "OUT">("ALL");
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<DrugWithLiveStock | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DrugWithLiveStock | null>(null);
+
+  const [name, setName] = useState("");
+  const [genericName, setGenericName] = useState("");
+  const [category, setCategory] = useState<string>(DRUG_CATEGORIES[0]);
+  const [barcode, setBarcode] = useState("");
+  const [form, setForm] = useState<string>(DRUG_FORMS[0]);
+  const [unit, setUnit] = useState("tabs");
+  const [price, setPrice] = useState("");
+  const [reorderLevel, setReorderLevel] = useState(
+    String(settings.lowStockThreshold),
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return drugsWithStock.filter((d) => {
+      if (categoryFilter !== "ALL" && (d.category || "Other") !== categoryFilter) {
+        return false;
+      }
+      if (statusFilter === "OUT" && d.available > 0) return false;
+      if (
+        statusFilter === "LOW" &&
+        (d.available <= 0 || d.available > (d.reorderLevel || settings.lowStockThreshold))
+      ) {
+        return false;
+      }
+      if (
+        statusFilter === "IN" &&
+        d.available <= (d.reorderLevel || settings.lowStockThreshold)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        (d.genericName ?? "").toLowerCase().includes(q) ||
+        (d.barcode ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [drugsWithStock, search, categoryFilter, statusFilter, settings.lowStockThreshold]);
+
+  function openCreate() {
+    setEditing(null);
+    setName("");
+    setGenericName("");
+    setCategory(DRUG_CATEGORIES[0]);
+    setBarcode("");
+    setForm(DRUG_FORMS[0]);
+    setUnit("tabs");
+    setPrice("");
+    setReorderLevel(String(settings.lowStockThreshold));
+    setError(null);
+    setModalOpen(true);
+  }
+
+  function openEdit(d: DrugWithLiveStock) {
+    setEditing(d);
+    setName(d.name);
+    setGenericName(d.genericName || "");
+    setCategory(d.category || DRUG_CATEGORIES[0]);
+    setBarcode(d.barcode || "");
+    setForm(d.form);
+    setUnit(d.unit);
+    setPrice(String(fromCents(d.price)));
+    setReorderLevel(String(d.reorderLevel ?? settings.lowStockThreshold));
+    setError(null);
+    setModalOpen(true);
+  }
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+    setError(null);
+    let priceCents: number;
+    try {
+      priceCents = toCents(price);
+    } catch {
+      setError("Enter a valid non-negative price.");
+      return;
+    }
+    const reorder = Number(reorderLevel);
+    if (!Number.isFinite(reorder) || reorder < 0) {
+      setError("Reorder level must be 0 or greater.");
+      return;
+    }
+
+    setPending(true);
+    try {
+      const actorName = profile
+        ? `${profile.firstName} ${profile.lastName}`
+        : user.email || "Manager";
+      await saveDrug(
+        { uid: user.uid, name: actorName },
+        {
+          id: editing?.id,
+          name,
+          genericName,
+          category,
+          barcode,
+          form,
+          unit,
+          priceCents,
+          reorderLevel: reorder,
+        },
+      );
+      setModalOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save medicine.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!user || !deleteTarget) return;
+    setPending(true);
+    try {
+      const actorName = profile
+        ? `${profile.firstName} ${profile.lastName}`
+        : user.email || "Manager";
+      await removeDrug({ uid: user.uid, name: actorName }, deleteTarget);
+      setDeleteTarget(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete drug.");
+      setDeleteTarget(null);
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
     <>
       <PageHeader
-        title="Drugs"
-        subtitle="Your medicine catalog and live stock levels"
-        action={isManager ? <AddDrugButton /> : undefined}
+        title="Drugs Catalog"
+        subtitle="Clinical formulary with live FEFO availability"
+        action={
+          isManager && (
+            <Button onClick={openCreate}>
+              <Plus className="h-4 w-4" />
+              Add Medicine
+            </Button>
+          )
+        }
       />
+
+      <Card className="mb-4 p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by brand, generic name, or barcode..."
+              className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100"
+            />
+          </div>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+          >
+            <option value="ALL">All Categories</option>
+            {DRUG_CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {(
+              [
+                ["ALL", "All"],
+                ["IN", "In Stock"],
+                ["LOW", "Low"],
+                ["OUT", "Out"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setStatusFilter(k)}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                  statusFilter === k
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Card>
+
       <Card>
-        {drugs.length === 0 ? (
+        {filtered.length === 0 ? (
           <EmptyState
-            message={
-              isManager
-                ? "No drugs yet. Add your first drug to get started."
-                : "No drugs yet. A manager adds drugs to the catalog."
+            message="No medicines match the current filters."
+            action={
+              isManager && drugsWithStock.length === 0 ? (
+                <Button onClick={openCreate}>Add First Medicine</Button>
+              ) : undefined
             }
           />
         ) : (
           <Table>
             <thead>
               <tr>
-                <Th>Name</Th>
-                <Th>Form</Th>
-                <Th>Price</Th>
-                <Th>Available</Th>
+                <Th>Medicine</Th>
+                <Th>Category &amp; Form</Th>
+                <Th>Unit Price</Th>
+                <Th>Sellable Stock</Th>
                 <Th>Status</Th>
-                <Th>Nearest expiry</Th>
-                <Th className="text-right">Actions</Th>
+                <Th>Nearest Expiry</Th>
+                {isManager && <Th className="text-right">Actions</Th>}
               </tr>
             </thead>
             <tbody>
-              {drugs.map((d) => (
-                <tr key={d.id}>
-                  <Td className="font-medium text-gray-900">{d.name}</Td>
-                  <Td className="text-gray-500">{d.form}</Td>
-                  <Td>{formatMoney(d.price)}</Td>
-                  <Td>
-                    {d.available} {d.unit}
-                    {d.expiredQty > 0 && (
-                      <span className="ml-2 text-xs text-red-500">
-                        ({d.expiredQty} expired)
+              {filtered.map((d) => {
+                const reorder = d.reorderLevel || settings.lowStockThreshold;
+                return (
+                  <tr key={d.id} className="hover:bg-slate-50/60">
+                    <Td>
+                      <p className="font-medium text-slate-900">{d.name}</p>
+                      <p className="text-xs text-slate-500">
+                        {[d.genericName, d.barcode].filter(Boolean).join(" · ") || "—"}
+                      </p>
+                    </Td>
+                    <Td className="text-slate-600">
+                      <span className="text-xs">
+                        {d.category || "General"} · {d.form}
                       </span>
-                    )}
-                  </Td>
-                  <Td>{expiryBadge(d)}</Td>
-                  <Td className="text-gray-500">
-                    {d.nearestExpiry
-                      ? d.nearestExpiry.toLocaleDateString()
-                      : "—"}
-                  </Td>
-                  <Td className="text-right">
-                    <div className="flex justify-end gap-3">
-                      {isManager && <EditDrugButton drug={d} />}
-                      {isManager && d.available <= 0 && (
-                        <DeleteButton
-                          id={d.id}
-                          action={deleteDrug}
-                          confirmMessage={`Delete ${d.name}? This also removes its (depleted/expired) stock history.`}
-                        />
+                    </Td>
+                    <Td className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                      {formatMoney(d.price, settings.currency)}
+                    </Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {d.available} {d.unit}
+                      {d.expiredQty > 0 && (
+                        <span className="ml-2 text-red-600">
+                          ({d.expiredQty} expired)
+                        </span>
                       )}
-                    </div>
-                  </Td>
-                </tr>
-              ))}
+                      {d.quarantinedQty > 0 && (
+                        <span className="ml-2 text-amber-700">
+                          ({d.quarantinedQty} quarantined)
+                        </span>
+                      )}
+                    </Td>
+                    <Td>
+                      {d.available <= 0 ? (
+                        <StatusText tone="danger">Out of stock</StatusText>
+                      ) : d.available <= reorder ? (
+                        <StatusText tone="warning">Low stock</StatusText>
+                      ) : (
+                        <StatusText tone="success">In stock</StatusText>
+                      )}
+                    </Td>
+                    <Td className="text-xs text-slate-500 tabular-nums">
+                      {d.nearestExpiry
+                        ? d.nearestExpiry.toLocaleDateString()
+                        : "—"}
+                    </Td>
+                    {isManager && (
+                      <Td className="text-right">
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(d)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Edit
+                          </button>
+                          {d.available <= 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(d)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </Td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </Table>
         )}
       </Card>
+
+      <DialogModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? "Edit Medicine" : "Add New Medicine"}
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleSave} className="space-y-3.5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label="Brand / Product name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={FIELD_LIMITS.drugNameMax}
+              required
+            />
+            <Input
+              label="Generic / Active ingredient"
+              value={genericName}
+              onChange={(e) => setGenericName(e.target.value)}
+              maxLength={FIELD_LIMITS.genericNameMax}
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              label="Therapeutic category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              {DRUG_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Barcode / SKU"
+              value={barcode}
+              onChange={(e) => setBarcode(e.target.value)}
+              maxLength={FIELD_LIMITS.barcodeMax}
+              placeholder="Optional EAN/UPC"
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              label="Dosage form"
+              value={form}
+              onChange={(e) => setForm(e.target.value)}
+            >
+              {DRUG_FORMS.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Dispensing unit"
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              maxLength={FIELD_LIMITS.unitMax}
+              placeholder="tabs, caps, ml, pcs"
+              required
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              label={`Selling price (${settings.currency})`}
+              type="number"
+              min="0"
+              step="0.01"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              required
+            />
+            <Input
+              label="Low-stock reorder threshold"
+              type="number"
+              min="0"
+              value={reorderLevel}
+              onChange={(e) => setReorderLevel(e.target.value)}
+              required
+            />
+          </div>
+          {error && (
+            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={pending}>
+              {pending ? "Saving..." : editing ? "Save Changes" : "Add Medicine"}
+            </Button>
+          </div>
+        </form>
+      </DialogModal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Medicine"
+        description={`Delete ${deleteTarget?.name} from the catalog? This action cannot be undone.`}
+        confirmLabel="Delete Medicine"
+        pending={pending}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDelete()}
+      />
     </>
   );
 }
