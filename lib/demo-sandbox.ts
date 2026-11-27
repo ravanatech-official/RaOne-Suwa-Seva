@@ -1,4 +1,12 @@
+import {
+  computeCreateChanges,
+  computeDeleteChanges,
+  computeFieldChanges,
+  FieldChange,
+  serializeChanges,
+} from "./audit-diff";
 import { allocateFEFO } from "./fefo";
+import { fromCents } from "./money";
 import {
   AuditEventRecord,
   DebtorRecord,
@@ -70,6 +78,31 @@ function daysFromNow(days: number): Date {
 function hoursAgo(hours: number): Date {
   return new Date(Date.now() - hours * 3_600_000);
 }
+
+const fmtCents = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v) ? fromCents(v).toFixed(2) : "—";
+
+const DRUG_FIELDS = [
+  "name",
+  "genericName",
+  "category",
+  "barcode",
+  "form",
+  "unit",
+  "price",
+  "reorderLevel",
+] as const;
+
+const SUPPLIER_FIELDS = ["name", "phone", "email", "location", "address"] as const;
+const STAFF_FIELDS = ["pfno", "firstName", "lastName", "role", "phone", "active"] as const;
+const SETTINGS_FIELDS = [
+  "companyName",
+  "appName",
+  "currency",
+  "branchName",
+  "lowStockThreshold",
+  "expiryAlertDays",
+] as const;
 
 export function createInitialDemoState(): DemoSandboxState {
   const now = new Date();
@@ -446,15 +479,27 @@ export function createInitialDemoState(): DemoSandboxState {
       userId: DEMO_ACTOR.uid,
       userName: DEMO_ACTOR.name,
       action: "SALE",
-      description: "Completed sale DEMO-TX-1042 (2 item lines)",
+      description: "Completed sale DEMO-TX-1042 (2 item lines · total 40.20)",
+      entity: "Sale",
+      target: "DEMO-TX-1042",
+      changes: serializeChanges([
+        { field: "total", before: "0.00", after: "40.20" },
+        { field: "paymentMethod", before: "—", after: "CASH" },
+      ]),
       createdAt: hoursAgo(2),
     },
     {
       id: "demo_evt_02",
       userId: "demo_pharm_002",
       userName: "Nadeesha Silva",
-      action: "SALE",
-      description: "Completed sale DEMO-TX-1041 (1 item lines)",
+      action: "DRUG_UPDATE",
+      description: "Updated drug Paracetamol 500mg",
+      entity: "Drug",
+      target: "Paracetamol 500mg",
+      changes: serializeChanges([
+        { field: "price", before: "1.40", after: "1.50" },
+        { field: "reorderLevel", before: "40", after: "50" },
+      ]),
       createdAt: daysFromNow(-1),
     },
     {
@@ -463,6 +508,8 @@ export function createInitialDemoState(): DemoSandboxState {
       userName: DEMO_ACTOR.name,
       action: "SYSTEM_SANDBOX",
       description: "Initialized isolated Demo Sandbox session (production DB untouched)",
+      entity: "System",
+      target: "Demo Sandbox",
       createdAt: now,
     },
   ];
@@ -486,10 +533,10 @@ export function createInitialDemoState(): DemoSandboxState {
   };
 }
 
-function addAudit(
-  state: DemoSandboxState,
+function makeAudit(
   action: string,
   description: string,
+  meta?: { entity?: string; target?: string; changes?: FieldChange[] },
 ): AuditEventRecord {
   return {
     id: demoId("evt"),
@@ -497,7 +544,33 @@ function addAudit(
     userName: DEMO_ACTOR.name,
     action: clamp(action, FIELD_LIMITS.actionMax),
     description: clamp(description, FIELD_LIMITS.descriptionMax),
+    entity: meta?.entity ? clamp(meta.entity, FIELD_LIMITS.entityMax) : undefined,
+    target: meta?.target ? clamp(meta.target, FIELD_LIMITS.targetMax) : undefined,
+    changes: meta?.changes ? serializeChanges(meta.changes) : undefined,
     createdAt: new Date(),
+  };
+}
+
+export function demoLogActivity(
+  state: DemoSandboxState,
+  input: {
+    action: string;
+    description: string;
+    entity?: string;
+    target?: string;
+    changes?: FieldChange[];
+  },
+): DemoSandboxState {
+  return {
+    ...state,
+    auditEvents: [
+      makeAudit(input.action, input.description, {
+        entity: input.entity,
+        target: input.target,
+        changes: input.changes,
+      }),
+      ...state.auditEvents,
+    ],
   };
 }
 
@@ -517,44 +590,7 @@ export function demoSaveDrug(
 ): DemoSandboxState {
   const now = new Date();
   const cleanName = clamp(input.name, FIELD_LIMITS.drugNameMax);
-  const price = Math.max(0, Math.round(input.priceCents));
-  const reorderLevel = Math.max(0, Math.round(input.reorderLevel));
-
-  if (input.id) {
-    const drugs = state.drugs.map((d) =>
-      d.id === input.id
-        ? {
-            ...d,
-            name: cleanName,
-            genericName: input.genericName?.trim()
-              ? clamp(input.genericName, FIELD_LIMITS.genericNameMax)
-              : undefined,
-            category: input.category?.trim()
-              ? clamp(input.category, FIELD_LIMITS.categoryMax)
-              : undefined,
-            barcode: input.barcode?.trim()
-              ? clamp(input.barcode, FIELD_LIMITS.barcodeMax)
-              : undefined,
-            form: clamp(input.form, FIELD_LIMITS.formMax),
-            unit: clamp(input.unit, FIELD_LIMITS.unitMax),
-            price,
-            reorderLevel,
-            updatedAt: now,
-          }
-        : d,
-    );
-    return {
-      ...state,
-      drugs,
-      auditEvents: [
-        addAudit(state, "DRUG_UPDATE", `Updated drug ${cleanName}`),
-        ...state.auditEvents,
-      ],
-    };
-  }
-
-  const nextDrug: DrugRecord = {
-    id: demoId("drug"),
+  const nextFields = {
     name: cleanName,
     genericName: input.genericName?.trim()
       ? clamp(input.genericName, FIELD_LIMITS.genericNameMax)
@@ -567,8 +603,38 @@ export function demoSaveDrug(
       : undefined,
     form: clamp(input.form, FIELD_LIMITS.formMax),
     unit: clamp(input.unit, FIELD_LIMITS.unitMax),
-    price,
-    reorderLevel,
+    price: Math.max(0, Math.round(input.priceCents)),
+    reorderLevel: Math.max(0, Math.round(input.reorderLevel)),
+  };
+
+  if (input.id) {
+    const existing = state.drugs.find((d) => d.id === input.id);
+    const changes = computeFieldChanges(
+      (existing ?? {}) as unknown as Record<string, unknown>,
+      nextFields as unknown as Record<string, unknown>,
+      DRUG_FIELDS,
+      { price: fmtCents },
+    );
+    const drugs = state.drugs.map((d) =>
+      d.id === input.id ? { ...d, ...nextFields, updatedAt: now } : d,
+    );
+    return {
+      ...state,
+      drugs,
+      auditEvents: [
+        makeAudit("DRUG_UPDATE", `Updated drug ${cleanName}`, {
+          entity: "Drug",
+          target: cleanName,
+          changes,
+        }),
+        ...state.auditEvents,
+      ],
+    };
+  }
+
+  const nextDrug: DrugRecord = {
+    id: demoId("drug"),
+    ...nextFields,
     createdBy: DEMO_ACTOR.uid,
     createdAt: now,
     updatedAt: now,
@@ -578,7 +644,15 @@ export function demoSaveDrug(
     ...state,
     drugs: [...state.drugs, nextDrug].sort((a, b) => a.name.localeCompare(b.name)),
     auditEvents: [
-      addAudit(state, "DRUG_ADD", `Added drug ${cleanName} to demo catalog`),
+      makeAudit("DRUG_ADD", `Added drug ${cleanName} to demo catalog`, {
+        entity: "Drug",
+        target: cleanName,
+        changes: computeCreateChanges(
+          nextFields as unknown as Record<string, unknown>,
+          DRUG_FIELDS,
+          { price: fmtCents },
+        ),
+      }),
       ...state.auditEvents,
     ],
   };
@@ -589,11 +663,20 @@ export function demoRemoveDrug(
   drugId: string,
   drugName: string,
 ): DemoSandboxState {
+  const existing = state.drugs.find((d) => d.id === drugId);
   return {
     ...state,
     drugs: state.drugs.filter((d) => d.id !== drugId),
     auditEvents: [
-      addAudit(state, "DRUG_DELETE", `Deleted drug ${drugName}`),
+      makeAudit("DRUG_DELETE", `Deleted drug ${drugName}`, {
+        entity: "Drug",
+        target: drugName,
+        changes: computeDeleteChanges(
+          (existing ?? { name: drugName }) as unknown as Record<string, unknown>,
+          DRUG_FIELDS,
+          { price: fmtCents },
+        ),
+      }),
       ...state.auditEvents,
     ],
   };
@@ -611,32 +694,33 @@ export function demoSaveSupplier(
   },
 ): DemoSandboxState {
   const now = new Date();
-  const cleanName = clamp(input.name, FIELD_LIMITS.supplierNameMax);
-  const cleanPhone = clamp(input.phone, FIELD_LIMITS.phoneMax);
+  const nextFields = {
+    name: clamp(input.name, FIELD_LIMITS.supplierNameMax),
+    phone: clamp(input.phone, FIELD_LIMITS.phoneMax),
+    email: input.email?.trim() ? clamp(input.email, FIELD_LIMITS.emailMax) : undefined,
+    address: input.address?.trim() ? clamp(input.address, FIELD_LIMITS.addressMax) : undefined,
+    location: input.location?.trim() ? clamp(input.location, FIELD_LIMITS.locationMax) : undefined,
+  };
 
   if (input.id) {
+    const existing = state.suppliers.find((s) => s.id === input.id);
+    const changes = computeFieldChanges(
+      (existing ?? {}) as unknown as Record<string, unknown>,
+      nextFields as unknown as Record<string, unknown>,
+      SUPPLIER_FIELDS,
+    );
     const suppliers = state.suppliers.map((s) =>
-      s.id === input.id
-        ? {
-            ...s,
-            name: cleanName,
-            phone: cleanPhone,
-            email: input.email?.trim() ? clamp(input.email, FIELD_LIMITS.emailMax) : undefined,
-            address: input.address?.trim()
-              ? clamp(input.address, FIELD_LIMITS.addressMax)
-              : undefined,
-            location: input.location?.trim()
-              ? clamp(input.location, FIELD_LIMITS.locationMax)
-              : undefined,
-            updatedAt: now,
-          }
-        : s,
+      s.id === input.id ? { ...s, ...nextFields, updatedAt: now } : s,
     );
     return {
       ...state,
       suppliers,
       auditEvents: [
-        addAudit(state, "SUPPLIER_UPDATE", `Updated supplier ${cleanName}`),
+        makeAudit("SUPPLIER_UPDATE", `Updated supplier ${nextFields.name}`, {
+          entity: "Supplier",
+          target: nextFields.name,
+          changes,
+        }),
         ...state.auditEvents,
       ],
     };
@@ -644,13 +728,7 @@ export function demoSaveSupplier(
 
   const next: SupplierRecord = {
     id: demoId("sup"),
-    name: cleanName,
-    phone: cleanPhone,
-    email: input.email?.trim() ? clamp(input.email, FIELD_LIMITS.emailMax) : undefined,
-    address: input.address?.trim() ? clamp(input.address, FIELD_LIMITS.addressMax) : undefined,
-    location: input.location?.trim()
-      ? clamp(input.location, FIELD_LIMITS.locationMax)
-      : undefined,
+    ...nextFields,
     createdBy: DEMO_ACTOR.uid,
     createdAt: now,
     updatedAt: now,
@@ -660,7 +738,14 @@ export function demoSaveSupplier(
     ...state,
     suppliers: [...state.suppliers, next].sort((a, b) => a.name.localeCompare(b.name)),
     auditEvents: [
-      addAudit(state, "SUPPLIER_ADD", `Added supplier ${cleanName}`),
+      makeAudit("SUPPLIER_ADD", `Added supplier ${nextFields.name}`, {
+        entity: "Supplier",
+        target: nextFields.name,
+        changes: computeCreateChanges(
+          nextFields as unknown as Record<string, unknown>,
+          SUPPLIER_FIELDS,
+        ),
+      }),
       ...state.auditEvents,
     ],
   };
@@ -678,7 +763,14 @@ export function demoRemoveSupplier(
     ...state,
     suppliers: state.suppliers.filter((s) => s.id !== supplier.id),
     auditEvents: [
-      addAudit(state, "SUPPLIER_DELETE", `Deleted supplier ${supplier.name}`),
+      makeAudit("SUPPLIER_DELETE", `Deleted supplier ${supplier.name}`, {
+        entity: "Supplier",
+        target: supplier.name,
+        changes: computeDeleteChanges(
+          supplier as unknown as Record<string, unknown>,
+          SUPPLIER_FIELDS,
+        ),
+      }),
       ...state.auditEvents,
     ],
   };
@@ -699,6 +791,7 @@ export function demoReceiveStockBatch(
 ): DemoSandboxState {
   const now = new Date();
   const qty = Math.round(input.quantity);
+  const buyingPrice = Math.max(0, Math.round(input.buyingPriceCents));
   const sellingPrice = Math.max(1, Math.round(input.sellingPriceCents));
   const nextBatch: StockBatchRecord = {
     id: demoId("stk"),
@@ -709,7 +802,7 @@ export function demoReceiveStockBatch(
     batchNo: input.batchNo?.trim() ? clamp(input.batchNo, FIELD_LIMITS.batchNoMax) : undefined,
     quantity: qty,
     remaining: qty,
-    buyingPrice: Math.max(0, Math.round(input.buyingPriceCents)),
+    buyingPrice,
     sellingPrice,
     expiryDate: input.expiryDate,
     quarantined: false,
@@ -731,10 +824,19 @@ export function demoReceiveStockBatch(
       (a, b) => a.expiryDate.getTime() - b.expiryDate.getTime(),
     ),
     auditEvents: [
-      addAudit(
-        state,
+      makeAudit(
         "STOCK_ADD",
         `Received ${qty} ${input.drug.unit} of ${input.drug.name} from ${input.supplier.name}`,
+        {
+          entity: "StockBatch",
+          target: input.drug.name,
+          changes: [
+            { field: "quantity", before: "0", after: `${qty} ${input.drug.unit}` },
+            { field: "buyingPrice", before: "—", after: fmtCents(buyingPrice) },
+            { field: "sellingPrice", before: fmtCents(input.drug.price), after: fmtCents(sellingPrice) },
+            { field: "expiryDate", before: "—", after: input.expiryDate.toISOString().slice(0, 10) },
+          ],
+        },
       ),
       ...state.auditEvents,
     ],
@@ -746,16 +848,27 @@ export function demoToggleStockQuarantine(
   stock: StockBatchRecord,
 ): DemoSandboxState {
   const now = new Date();
+  const nextQuarantined = !stock.quarantined;
   return {
     ...state,
     stocks: state.stocks.map((b) =>
-      b.id === stock.id ? { ...b, quarantined: !b.quarantined, updatedAt: now } : b,
+      b.id === stock.id ? { ...b, quarantined: nextQuarantined, updatedAt: now } : b,
     ),
     auditEvents: [
-      addAudit(
-        state,
+      makeAudit(
         "STOCK_QUARANTINE",
-        `${!stock.quarantined ? "Quarantined" : "Released"} batch ${stock.batchNo || stock.id} of ${stock.drugName}`,
+        `${nextQuarantined ? "Quarantined" : "Released"} batch ${stock.batchNo || stock.id} of ${stock.drugName}`,
+        {
+          entity: "StockBatch",
+          target: `${stock.drugName} (${stock.batchNo || stock.id})`,
+          changes: [
+            {
+              field: "quarantined",
+              before: String(stock.quarantined),
+              after: String(nextQuarantined),
+            },
+          ],
+        },
       ),
       ...state.auditEvents,
     ],
@@ -770,10 +883,17 @@ export function demoRemoveStockBatch(
     ...state,
     stocks: state.stocks.filter((b) => b.id !== stock.id),
     auditEvents: [
-      addAudit(
-        state,
+      makeAudit(
         "STOCK_DELETE",
         `Deleted batch ${stock.batchNo || stock.id} of ${stock.drugName}`,
+        {
+          entity: "StockBatch",
+          target: `${stock.drugName} (${stock.batchNo || stock.id})`,
+          changes: [
+            { field: "remaining", before: String(stock.remaining), after: "(deleted)" },
+            { field: "expiryDate", before: stock.expiryDate.toISOString().slice(0, 10), after: "(deleted)" },
+          ],
+        },
       ),
       ...state.auditEvents,
     ],
@@ -803,6 +923,7 @@ export function demoCompletePosSale(
   const nowMs = Date.now();
   const nextStocks = state.stocks.map((b) => ({ ...b }));
   const receiptItems: SaleItemRecord[] = [];
+  const stockDiffs: FieldChange[] = [];
   let total = 0;
 
   for (const [drugId, qty] of merged.entries()) {
@@ -820,8 +941,14 @@ export function demoCompletePosSale(
     const allocations = allocateFEFO(liveBatches, qty);
     for (const alloc of allocations) {
       const target = nextStocks.find((b) => b.id === alloc.id)!;
+      const beforeRem = target.remaining;
       target.remaining -= alloc.take;
       target.updatedAt = new Date(nowMs);
+      stockDiffs.push({
+        field: `${drug.name} stock`,
+        before: String(beforeRem),
+        after: String(target.remaining),
+      });
     }
 
     total += drug.price * qty;
@@ -899,7 +1026,19 @@ export function demoCompletePosSale(
       },
       debtors: nextDebtors,
       auditEvents: [
-        addAudit(state, "SALE", `Completed demo sale ${serial} (${receiptItems.length} item lines)`),
+        makeAudit(
+          "SALE",
+          `Completed demo sale ${serial} (${receiptItems.length} item lines · total ${fmtCents(total)})`,
+          {
+            entity: "Sale",
+            target: serial,
+            changes: [
+              { field: "total", before: "0.00", after: fmtCents(total) },
+              { field: "paymentMethod", before: "—", after: input.paymentMethod },
+              ...stockDiffs.slice(0, 6),
+            ],
+          },
+        ),
         ...state.auditEvents,
       ],
     },
@@ -960,7 +1099,19 @@ export function demoCreateCreditDebtor(
     stocks: nextStocks,
     debtors: [nextDebtor, ...state.debtors],
     auditEvents: [
-      addAudit(state, "DEBTOR_ADD", `Recorded credit sale for ${input.name}`),
+      makeAudit(
+        "DEBTOR_ADD",
+        `Recorded credit sale for ${input.name} (${drug.name} x${input.quantity})`,
+        {
+          entity: "Debtor",
+          target: input.name,
+          changes: [
+            { field: "drugName", before: "—", after: `${drug.name} x${input.quantity}` },
+            { field: "amountOwed", before: "0.00", after: fmtCents(amountOwed) },
+            { field: "deposit", before: "0.00", after: fmtCents(deposit) },
+          ],
+        },
+      ),
       ...state.auditEvents,
     ],
   };
@@ -976,17 +1127,33 @@ export function demoRecordDebtorRepayment(
   if (target.settled) throw new Error("This account is already settled.");
 
   const nextDeposit = Math.min(target.amountOwed, target.deposit + Math.max(1, amountCents));
+  const nextSettled = nextDeposit >= target.amountOwed;
   const now = new Date();
+
+  const changes: FieldChange[] = [
+    { field: "deposit", before: fmtCents(target.deposit), after: fmtCents(nextDeposit) },
+  ];
+  if (target.settled !== nextSettled) {
+    changes.push({
+      field: "settled",
+      before: String(target.settled),
+      after: String(nextSettled),
+    });
+  }
 
   return {
     ...state,
     debtors: state.debtors.map((d) =>
       d.id === debtorId
-        ? { ...d, deposit: nextDeposit, settled: nextDeposit >= d.amountOwed, updatedAt: now }
+        ? { ...d, deposit: nextDeposit, settled: nextSettled, updatedAt: now }
         : d,
     ),
     auditEvents: [
-      addAudit(state, "DEBTOR_REPAY", `Recorded repayment for ${target.name}`),
+      makeAudit("DEBTOR_REPAY", `Recorded repayment for ${target.name}`, {
+        entity: "Debtor",
+        target: target.name,
+        changes,
+      }),
       ...state.auditEvents,
     ],
   };
@@ -1005,29 +1172,33 @@ export function demoUpdateStaffMember(
   },
 ): DemoSandboxState {
   const now = new Date();
+  const existing = state.staff.find((m) => m.uid === targetUid);
+  const nextFields = {
+    pfno: clamp(updates.pfno, FIELD_LIMITS.pfnoMax),
+    firstName: clamp(updates.firstName, FIELD_LIMITS.firstNameMax),
+    lastName: clamp(updates.lastName, FIELD_LIMITS.lastNameMax),
+    role: updates.role,
+    phone: updates.phone?.trim() ? clamp(updates.phone, FIELD_LIMITS.phoneMax) : undefined,
+    active: updates.active,
+  };
+
+  const changes = computeFieldChanges(
+    (existing ?? {}) as unknown as Record<string, unknown>,
+    nextFields as unknown as Record<string, unknown>,
+    STAFF_FIELDS,
+  );
+  const fullName = `${nextFields.firstName} ${nextFields.lastName}`;
+
   return {
     ...state,
     staff: state.staff.map((m) =>
-      m.uid === targetUid
-        ? {
-            ...m,
-            pfno: clamp(updates.pfno, FIELD_LIMITS.pfnoMax),
-            firstName: clamp(updates.firstName, FIELD_LIMITS.firstNameMax),
-            lastName: clamp(updates.lastName, FIELD_LIMITS.lastNameMax),
-            role: updates.role,
-            phone: updates.phone?.trim()
-              ? clamp(updates.phone, FIELD_LIMITS.phoneMax)
-              : undefined,
-            active: updates.active,
-            updatedAt: now,
-          }
-        : m,
+      m.uid === targetUid ? { ...m, ...nextFields, updatedAt: now } : m,
     ),
     auditEvents: [
-      addAudit(
-        state,
+      makeAudit(
         "STAFF_UPDATE",
-        `Updated staff ${updates.firstName} ${updates.lastName} (${updates.role}, ${updates.active ? "Active" : "Disabled"})`,
+        `Updated staff ${fullName} (${nextFields.role}, ${nextFields.active ? "Active" : "Disabled"})`,
+        { entity: "Staff", target: fullName, changes },
       ),
       ...state.auditEvents,
     ],
@@ -1046,15 +1217,170 @@ export function demoSavePharmacySettings(
     lowStockThreshold: Math.max(1, Math.min(10000, Math.round(next.lowStockThreshold))),
     expiryAlertDays: Math.max(1, Math.min(365, Math.round(next.expiryAlertDays))),
   };
+
+  const changes = computeFieldChanges(
+    state.settings as unknown as Record<string, unknown>,
+    cleaned as unknown as Record<string, unknown>,
+    SETTINGS_FIELDS,
+  );
+
   return {
     ...state,
     settings: cleaned,
     auditEvents: [
-      addAudit(
-        state,
+      makeAudit(
         "SETTINGS_UPDATE",
         `Updated demo settings (${cleaned.currency}, ${cleaned.branchName})`,
+        { entity: "Settings", target: "Global Configuration", changes },
       ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoImportDrugsBulk(
+  state: DemoSandboxState,
+  rows: {
+    name: string;
+    genericName?: string;
+    category?: string;
+    barcode?: string;
+    form: string;
+    unit: string;
+    priceCents: number;
+    reorderLevel: number;
+  }[],
+): DemoSandboxState {
+  const now = new Date();
+  const created: DrugRecord[] = rows.map((r) => ({
+    id: demoId("drug"),
+    name: clamp(r.name, FIELD_LIMITS.drugNameMax),
+    genericName: r.genericName?.trim() ? clamp(r.genericName, FIELD_LIMITS.genericNameMax) : undefined,
+    category: r.category?.trim() ? clamp(r.category, FIELD_LIMITS.categoryMax) : undefined,
+    barcode: r.barcode?.trim() ? clamp(r.barcode, FIELD_LIMITS.barcodeMax) : undefined,
+    form: clamp(r.form, FIELD_LIMITS.formMax),
+    unit: clamp(r.unit, FIELD_LIMITS.unitMax),
+    price: Math.max(0, Math.round(r.priceCents)),
+    reorderLevel: Math.max(0, Math.round(r.reorderLevel)),
+    createdBy: DEMO_ACTOR.uid,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  return {
+    ...state,
+    drugs: [...state.drugs, ...created].sort((a, b) => a.name.localeCompare(b.name)),
+    auditEvents: [
+      makeAudit("CSV_IMPORT_DRUGS", `Bulk imported ${created.length} medicine(s) via CSV`, {
+        entity: "CSV",
+        target: `${created.length} Drugs`,
+        changes: [
+          {
+            field: "importedDrugs",
+            before: "0",
+            after: created.slice(0, 6).map((d) => d.name).join(", ") + (created.length > 6 ? ` (+${created.length - 6} more)` : ""),
+          },
+        ],
+      }),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoImportSuppliersBulk(
+  state: DemoSandboxState,
+  rows: {
+    name: string;
+    phone: string;
+    email?: string;
+    location?: string;
+    address?: string;
+  }[],
+): DemoSandboxState {
+  const now = new Date();
+  const created: SupplierRecord[] = rows.map((r) => ({
+    id: demoId("sup"),
+    name: clamp(r.name, FIELD_LIMITS.supplierNameMax),
+    phone: clamp(r.phone, FIELD_LIMITS.phoneMax),
+    email: r.email?.trim() ? clamp(r.email, FIELD_LIMITS.emailMax) : undefined,
+    location: r.location?.trim() ? clamp(r.location, FIELD_LIMITS.locationMax) : undefined,
+    address: r.address?.trim() ? clamp(r.address, FIELD_LIMITS.addressMax) : undefined,
+    createdBy: DEMO_ACTOR.uid,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  return {
+    ...state,
+    suppliers: [...state.suppliers, ...created].sort((a, b) => a.name.localeCompare(b.name)),
+    auditEvents: [
+      makeAudit("CSV_IMPORT_SUPPLIERS", `Bulk imported ${created.length} supplier(s) via CSV`, {
+        entity: "CSV",
+        target: `${created.length} Suppliers`,
+        changes: [
+          {
+            field: "importedSuppliers",
+            before: "0",
+            after: created.slice(0, 6).map((s) => s.name).join(", ") + (created.length > 6 ? ` (+${created.length - 6} more)` : ""),
+          },
+        ],
+      }),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoImportStocksBulk(
+  state: DemoSandboxState,
+  rows: {
+    drug: DrugRecord;
+    supplier: SupplierRecord;
+    batchNo?: string;
+    quantity: number;
+    buyingPriceCents: number;
+    sellingPriceCents: number;
+    expiryDate: Date;
+  }[],
+): DemoSandboxState {
+  const now = new Date();
+  const created: StockBatchRecord[] = rows.map((r) => {
+    const qty = Math.round(r.quantity);
+    return {
+      id: demoId("stk"),
+      drugId: r.drug.id,
+      drugName: clamp(r.drug.name, FIELD_LIMITS.drugNameMax),
+      supplierId: r.supplier.id,
+      supplierName: clamp(r.supplier.name, FIELD_LIMITS.supplierNameMax),
+      batchNo: r.batchNo?.trim() ? clamp(r.batchNo, FIELD_LIMITS.batchNoMax) : undefined,
+      quantity: qty,
+      remaining: qty,
+      buyingPrice: Math.max(0, Math.round(r.buyingPriceCents)),
+      sellingPrice: Math.max(1, Math.round(r.sellingPriceCents)),
+      expiryDate: r.expiryDate,
+      quarantined: false,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+
+  return {
+    ...state,
+    stocks: [...state.stocks, ...created].sort(
+      (a, b) => a.expiryDate.getTime() - b.expiryDate.getTime(),
+    ),
+    auditEvents: [
+      makeAudit("CSV_IMPORT_STOCKS", `Bulk imported ${created.length} stock batch(es) via CSV`, {
+        entity: "CSV",
+        target: `${created.length} Stock Batches`,
+        changes: [
+          {
+            field: "importedBatches",
+            before: "0",
+            after: created.slice(0, 5).map((s) => `${s.drugName} (${s.quantity})`).join(", ") + (created.length > 5 ? ` (+${created.length - 5} more)` : ""),
+          },
+        ],
+      }),
       ...state.auditEvents,
     ],
   };

@@ -1,6 +1,14 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -19,6 +27,7 @@ import {
   query,
   Timestamp,
 } from "firebase/firestore";
+import type { FieldChange } from "@/lib/audit-diff";
 import {
   auth,
   ConnectionCheckStatus,
@@ -29,6 +38,7 @@ import {
   testConnection,
 } from "@/lib/firebase";
 import {
+  appendAuditEvent,
   computeDrugsWithLiveStock,
   ensureUserProfile,
   isBootstrapEmail,
@@ -46,6 +56,9 @@ import {
   updateStaffMember as fsUpdateStaffMember,
   savePharmacySettings as fsSavePharmacySettings,
   seedStarterPharmacyCatalog as fsSeedStarterPharmacyCatalog,
+  importDrugsBulk as fsImportDrugsBulk,
+  importSuppliersBulk as fsImportSuppliersBulk,
+  importStocksBulk as fsImportStocksBulk,
 } from "@/lib/firestore-service";
 import {
   createInitialDemoState,
@@ -53,6 +66,10 @@ import {
   DEMO_PROFILE,
   demoCompletePosSale,
   demoCreateCreditDebtor,
+  demoImportDrugsBulk,
+  demoImportStocksBulk,
+  demoImportSuppliersBulk,
+  demoLogActivity,
   demoReceiveStockBatch,
   demoRecordDebtorRepayment,
   demoRemoveDrug,
@@ -104,6 +121,11 @@ interface PharmacyContextValue {
   debtors: DebtorRecord[];
   auditEvents: AuditEventRecord[];
   staff: UserProfile[];
+  // Real-time Owner Change Alert & Unread Audit Feed
+  unreadAuditCount: number;
+  latestAlertEvent: AuditEventRecord | null;
+  dismissAuditAlert: () => void;
+  markAuditRead: () => void;
   signInGoogle: () => Promise<void>;
   signInEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (
@@ -114,7 +136,6 @@ interface PharmacyContextValue {
   ) => Promise<{ verificationSent: boolean }>;
   resendVerification: () => Promise<void>;
   logout: () => Promise<void>;
-  // Unified actions (automatically isolate to Demo Sandbox when isDemo === true)
   saveDrug: (input: {
     id?: string;
     name: string;
@@ -183,6 +204,39 @@ interface PharmacyContextValue {
   ) => Promise<void>;
   savePharmacySettings: (next: PharmacySettings) => Promise<void>;
   seedStarterPharmacyCatalog: () => Promise<void>;
+  importDrugsBulk: (
+    rows: {
+      name: string;
+      genericName?: string;
+      category?: string;
+      barcode?: string;
+      form: string;
+      unit: string;
+      priceCents: number;
+      reorderLevel: number;
+    }[],
+  ) => Promise<number>;
+  importSuppliersBulk: (
+    rows: {
+      name: string;
+      phone: string;
+      email?: string;
+      location?: string;
+      address?: string;
+    }[],
+  ) => Promise<number>;
+  importStocksBulk: (
+    rows: {
+      drug: DrugRecord;
+      supplier: SupplierRecord;
+      batchNo?: string;
+      quantity: number;
+      buyingPriceCents: number;
+      sellingPriceCents: number;
+      expiryDate: Date;
+    }[],
+  ) => Promise<number>;
+  recordCsvExport: (entity: string, rowCount: number) => Promise<void>;
 }
 
 const PharmacyContext = createContext<PharmacyContextValue | null>(null);
@@ -217,6 +271,13 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([]);
   const [staff, setStaff] = useState<UserProfile[]>([]);
 
+  const [unreadAuditCount, setUnreadAuditCount] = useState(0);
+  const [latestAlertEvent, setLatestAlertEvent] = useState<AuditEventRecord | null>(
+    null,
+  );
+  const seenAuditIdsRef = useRef<Set<string> | null>(null);
+  const loggedLoginUidRef = useRef<string | null>(null);
+
   function clearListenerError() {
     setListenerError(null);
   }
@@ -242,13 +303,30 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   function enterDemoMode() {
     setListenerError(null);
-    setDemoState(createInitialDemoState());
+    const init = createInitialDemoState();
+    seenAuditIdsRef.current = new Set(init.auditEvents.map((e) => e.id));
+    setUnreadAuditCount(0);
+    setLatestAlertEvent(null);
+    setDemoState(init);
     setIsDemo(true);
   }
 
   function resetDemoData() {
-    setDemoState(createInitialDemoState());
+    const init = createInitialDemoState();
+    seenAuditIdsRef.current = new Set(init.auditEvents.map((e) => e.id));
+    setUnreadAuditCount(0);
+    setLatestAlertEvent(null);
+    setDemoState(init);
   }
+
+  const dismissAuditAlert = useCallback(() => {
+    setLatestAlertEvent(null);
+  }, []);
+
+  const markAuditRead = useCallback(() => {
+    setUnreadAuditCount(0);
+    setLatestAlertEvent(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -274,11 +352,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         setDebtors([]);
         setAuditEvents([]);
         setStaff([]);
+        seenAuditIdsRef.current = null;
+        loggedLoginUidRef.current = null;
+        setUnreadAuditCount(0);
+        setLatestAlertEvent(null);
         setAuthReady(true);
         return;
       }
 
-      // Real user signed in -> exit demo mode to prevent mixing states
       setIsDemo(false);
 
       if (nextUser.email && nextUser.emailVerified) {
@@ -312,10 +393,39 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     isDemo ||
     Boolean(isRealAuthorized && (isBootstrap || profile?.role === "MANAGER"));
 
+  // Record a lightweight USER_LOGIN audit event once per authenticated staff session
+  useEffect(() => {
+    if (isDemo || !isRealAuthorized || !user) return;
+    if (loggedLoginUidRef.current === user.uid) return;
+    loggedLoginUidRef.current = user.uid;
+
+    const actorName = profile
+      ? `${profile.firstName} ${profile.lastName}`
+      : user.displayName || user.email || "Staff";
+    const roleLabel = isManager ? "MANAGER" : profile?.role || "PHARMACIST";
+
+    appendAuditEvent(
+      { uid: user.uid, name: actorName },
+      "USER_LOGIN",
+      `${actorName} opened an active ${roleLabel} session`,
+      {
+        entity: "Session",
+        target: user.email || actorName,
+        changes: [
+          { field: "role", before: "signed_out", after: roleLabel },
+          { field: "email", before: "—", after: user.email || "SSO" },
+        ],
+      },
+    ).catch(() => {
+      // Non-blocking audit beacon on login
+    });
+  }, [isDemo, isRealAuthorized, user, profile, isManager]);
+
   // Attach real-time Firestore listeners only for verified non-demo production sessions
   useEffect(() => {
     if (isDemo || !isRealAuthorized || !user) return;
 
+    seenAuditIdsRef.current = null;
     const unsubs: (() => void)[] = [];
 
     unsubs.push(
@@ -508,19 +618,36 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         onSnapshot(
           query(collection(db, "auditEvents"), orderBy("createdAt", "desc")),
           (snap) => {
-            setAuditEvents(
-              snap.docs.map((docSnap) => {
-                const d = docSnap.data();
-                return {
-                  id: docSnap.id,
-                  userId: d.userId,
-                  userName: d.userName,
-                  action: d.action,
-                  description: d.description,
-                  createdAt: toDate(d.createdAt),
-                };
-              }),
-            );
+            const list: AuditEventRecord[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                userId: d.userId,
+                userName: d.userName,
+                action: d.action,
+                description: d.description,
+                entity: d.entity,
+                target: d.target,
+                changes: d.changes,
+                createdAt: toDate(d.createdAt),
+              };
+            });
+            setAuditEvents(list);
+
+            if (seenAuditIdsRef.current === null) {
+              seenAuditIdsRef.current = new Set(list.map((e) => e.id));
+            } else {
+              const newlyAdded = list.filter(
+                (e) => !seenAuditIdsRef.current!.has(e.id),
+              );
+              if (newlyAdded.length > 0) {
+                for (const ev of newlyAdded) {
+                  seenAuditIdsRef.current!.add(ev.id);
+                }
+                setUnreadAuditCount((c) => c + newlyAdded.length);
+                setLatestAlertEvent(newlyAdded[0]);
+              }
+            }
           },
           (error) => reportSnapshotError(error, OperationType.LIST, "auditEvents"),
         ),
@@ -557,6 +684,25 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       for (const unsub of unsubs) unsub();
     };
   }, [isDemo, isRealAuthorized, isManager, user]);
+
+  // Track new Demo Sandbox audit events in real time for Owner indication
+  useEffect(() => {
+    if (!isDemo) return;
+    if (seenAuditIdsRef.current === null) {
+      seenAuditIdsRef.current = new Set(demoState.auditEvents.map((e) => e.id));
+      return;
+    }
+    const newlyAdded = demoState.auditEvents.filter(
+      (e) => !seenAuditIdsRef.current!.has(e.id),
+    );
+    if (newlyAdded.length > 0) {
+      for (const ev of newlyAdded) {
+        seenAuditIdsRef.current!.add(ev.id);
+      }
+      setUnreadAuditCount((c) => c + newlyAdded.length);
+      setLatestAlertEvent(newlyAdded[0]);
+    }
+  }, [isDemo, demoState.auditEvents]);
 
   const effectiveProfile = isDemo ? DEMO_PROFILE : profile;
   const effectiveSettings = isDemo ? demoState.settings : settings;
@@ -612,6 +758,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   async function logout() {
     setIsDemo(false);
+    setUnreadAuditCount(0);
+    setLatestAlertEvent(null);
     if (auth.currentUser) {
       await signOut(auth);
     }
@@ -689,7 +837,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return fsCompletePosSale(getActor(), input);
   }
 
-  const fetchSaleItems = React.useCallback(
+  const fetchSaleItems = useCallback(
     async (saleId: string): Promise<SaleItemRecord[]> => {
       if (isDemo) {
         return demoState.saleItemsById[saleId] ?? [];
@@ -744,6 +892,64 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     await fsSeedStarterPharmacyCatalog(getActor());
   }
 
+  async function importDrugsBulk(
+    rows: Parameters<PharmacyContextValue["importDrugsBulk"]>[0],
+  ): Promise<number> {
+    if (isDemo) {
+      setDemoState((prev) => demoImportDrugsBulk(prev, rows));
+      return rows.length;
+    }
+    return fsImportDrugsBulk(getActor(), rows);
+  }
+
+  async function importSuppliersBulk(
+    rows: Parameters<PharmacyContextValue["importSuppliersBulk"]>[0],
+  ): Promise<number> {
+    if (isDemo) {
+      setDemoState((prev) => demoImportSuppliersBulk(prev, rows));
+      return rows.length;
+    }
+    return fsImportSuppliersBulk(getActor(), rows);
+  }
+
+  async function importStocksBulk(
+    rows: Parameters<PharmacyContextValue["importStocksBulk"]>[0],
+  ): Promise<number> {
+    if (isDemo) {
+      setDemoState((prev) => demoImportStocksBulk(prev, rows));
+      return rows.length;
+    }
+    return fsImportStocksBulk(getActor(), rows);
+  }
+
+  async function recordCsvExport(entity: string, rowCount: number): Promise<void> {
+    const changes: FieldChange[] = [
+      { field: "exportedRows", before: "—", after: String(rowCount) },
+    ];
+    if (isDemo) {
+      setDemoState((prev) =>
+        demoLogActivity(prev, {
+          action: "CSV_EXPORT",
+          description: `Exported ${rowCount} ${entity} record(s) to CSV`,
+          entity: "CSV",
+          target: entity,
+          changes,
+        }),
+      );
+      return;
+    }
+    try {
+      await appendAuditEvent(
+        getActor(),
+        "CSV_EXPORT",
+        `Exported ${rowCount} ${entity} record(s) to CSV`,
+        { entity: "CSV", target: entity, changes },
+      );
+    } catch {
+      // Never block file download if audit write fails
+    }
+  }
+
   const value: PharmacyContextValue = {
     user,
     profile: effectiveProfile,
@@ -767,6 +973,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     debtors: effectiveDebtors,
     auditEvents: effectiveAuditEvents,
     staff: effectiveStaff,
+    unreadAuditCount,
+    latestAlertEvent,
+    dismissAuditAlert,
+    markAuditRead,
     signInGoogle,
     signInEmail,
     registerWithEmail,
@@ -786,6 +996,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     updateStaffMember,
     savePharmacySettings,
     seedStarterPharmacyCatalog,
+    importDrugsBulk,
+    importSuppliersBulk,
+    importStocksBulk,
+    recordCsvExport,
   };
 
   return <PharmacyContext.Provider value={value}>{children}</PharmacyContext.Provider>;

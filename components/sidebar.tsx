@@ -61,7 +61,15 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 export function Sidebar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const { profile, user, isDemo, isManager, settings, logout } = usePharmacy();
+  const {
+    profile,
+    user,
+    isDemo,
+    isManager,
+    settings,
+    unreadAuditCount,
+    logout,
+  } = usePharmacy();
 
   const fullName = profile
     ? `${profile.firstName} ${profile.lastName}`
@@ -141,25 +149,34 @@ export function Sidebar() {
                     const active =
                       pathname === item.href ||
                       pathname.startsWith(item.href + "/");
+                    const showUnread =
+                      item.href === "/audit" && isManager && unreadAuditCount > 0;
                     return (
                       <Link
                         key={item.href}
                         href={item.href}
                         onClick={() => setOpen(false)}
                         className={clsx(
-                          "flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition whitespace-nowrap",
+                          "flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition whitespace-nowrap",
                           active
                             ? "border border-brand-400/35 bg-brand-600/25 text-white shadow-[0_0_18px_-6px_rgba(40,168,234,0.6)]"
                             : "border border-transparent text-sky-200/80 hover:bg-[#0b254b] hover:text-white",
                         )}
                       >
-                        <Icon
-                          className={clsx(
-                            "h-4 w-4 shrink-0",
-                            active ? "text-brand-300" : "text-sky-400/65",
-                          )}
-                        />
-                        {item.label}
+                        <span className="flex items-center gap-3">
+                          <Icon
+                            className={clsx(
+                              "h-4 w-4 shrink-0",
+                              active ? "text-brand-300" : "text-sky-400/65",
+                            )}
+                          />
+                          {item.label}
+                        </span>
+                        {showUnread && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.4)]">
+                            {unreadAuditCount > 99 ? "99+" : unreadAuditCount}
+                          </span>
+                        )}
                       </Link>
                     );
                   })}

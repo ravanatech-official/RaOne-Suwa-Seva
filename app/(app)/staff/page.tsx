@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Edit3, ShieldCheck, UserCheck, UserX } from "lucide-react";
+import { Edit3, FileSpreadsheet, ShieldCheck, UserCheck, UserX } from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
+import { buildCsv, downloadCsv } from "@/lib/csv";
 import { FIELD_LIMITS, UserProfile, UserRole } from "@/lib/pharmacy-types";
 import {
   Button,
@@ -20,7 +21,8 @@ import {
 } from "@/components/ui";
 
 function StaffView() {
-  const { isAuthorized, profile, staff, updateStaffMember } = usePharmacy();
+  const { isAuthorized, profile, staff, updateStaffMember, recordCsvExport } =
+    usePharmacy();
   const [editing, setEditing] = useState<UserProfile | null>(null);
   const [pfno, setPfno] = useState("");
   const [firstName, setFirstName] = useState("");
@@ -87,11 +89,49 @@ function StaffView() {
     }
   }
 
+  async function handleExportCsv() {
+    const headers = [
+      "pfno",
+      "firstName",
+      "lastName",
+      "email",
+      "role",
+      "phone",
+      "active",
+    ];
+    const rows = staff.map((u) => [
+      u.pfno,
+      u.firstName,
+      u.lastName,
+      u.email,
+      u.role,
+      u.phone || "",
+      u.active ? "ACTIVE" : "DISABLED",
+    ]);
+    const csv = buildCsv(headers, rows);
+    downloadCsv(
+      `raone-suwa-seva-staff-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+    );
+    await recordCsvExport("Staff Roster", staff.length);
+  }
+
   return (
     <>
       <PageHeader
         title="Staff & Access Control"
         subtitle="Role-based access governance backed by Firestore security rules"
+        action={
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={staff.length === 0}
+            onClick={() => void handleExportCsv()}
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Export CSV
+          </Button>
+        }
       />
 
       <Card className="mb-6 border-brand-400/35 bg-brand-600/15 p-4">

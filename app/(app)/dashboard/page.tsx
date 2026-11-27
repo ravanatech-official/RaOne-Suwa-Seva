@@ -9,6 +9,7 @@ import {
   Clock,
   CreditCard,
   DollarSign,
+  History,
   PackageX,
   Pill,
   Receipt,
@@ -16,6 +17,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
+import { formatChangesInline, parseChanges } from "@/lib/audit-diff";
 import { formatMoney } from "@/lib/money";
 import { Button, Card, PageHeader, StatusText } from "@/components/ui";
 
@@ -79,6 +81,8 @@ export default function DashboardPage() {
     stocks,
     sales,
     debtors,
+    auditEvents,
+    unreadAuditCount,
     seedStarterPharmacyCatalog,
   } = usePharmacy();
   const [nowMs] = useState(() => Date.now());
@@ -397,6 +401,72 @@ export default function DashboardPage() {
           </div>
         )}
       </Card>
+
+      {/* Owner Live User Activity & Change Monitor */}
+      {isManager && (
+        <Card className="mt-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#11305c] px-5 py-3.5">
+            <div className="flex items-center gap-2.5">
+              <History className="h-4 w-4 text-brand-400" />
+              <h2 className="text-base font-semibold text-sky-50">
+                Live User Activity &amp; Change Monitor
+              </h2>
+              {unreadAuditCount > 0 && (
+                <span className="rounded-full border border-amber-400/40 bg-amber-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
+                  {unreadAuditCount} new
+                </span>
+              )}
+            </div>
+            <Link
+              href="/audit"
+              className="text-xs font-medium text-brand-300 hover:underline"
+            >
+              Inspect character-level diffs
+            </Link>
+          </div>
+          {auditEvents.length === 0 ? (
+            <div className="px-5 py-8 text-center text-sm text-sky-300/60">
+              No staff activity events recorded yet. Every edit, import, export, and sale appears here in real time.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#11305c]">
+              {auditEvents.slice(0, 6).map((ev) => {
+                const diffs = parseChanges(ev.changes);
+                const inline = formatChangesInline(diffs, 3);
+                return (
+                  <div
+                    key={ev.id}
+                    className="flex flex-wrap items-start justify-between gap-3 px-5 py-3 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sky-50">
+                          {ev.userName}
+                        </span>
+                        <span className="rounded border border-[#1a4885] bg-[#04142b] px-1.5 py-0.5 font-mono text-[11px] text-brand-300">
+                          {ev.action}
+                        </span>
+                        {ev.target && (
+                          <span className="text-sky-300/75">{ev.target}</span>
+                        )}
+                      </div>
+                      <p className="text-sky-200/85">{ev.description}</p>
+                      {inline && (
+                        <p className="truncate font-mono text-[11px] text-amber-200/90">
+                          {inline}
+                        </p>
+                      )}
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-sky-300/60 tabular-nums">
+                      {ev.createdAt.toLocaleString()}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
     </>
   );
 }

@@ -1,10 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Plus, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
+import { FileSpreadsheet, Plus, ShieldBan, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { CsvImportModal, type CsvValidationError } from "@/components/csv-import-modal";
 import { usePharmacy } from "@/components/firebase-provider";
-import { formatMoney, toCents } from "@/lib/money";
-import { FIELD_LIMITS, StockBatchRecord } from "@/lib/pharmacy-types";
+import { buildCsv, downloadCsv } from "@/lib/csv";
+import { formatMoney, fromCents, toCents } from "@/lib/money";
+import { DrugRecord, FIELD_LIMITS, StockBatchRecord, SupplierRecord } from "@/lib/pharmacy-types";
 import {
   Button,
   Card,
@@ -39,6 +41,8 @@ export default function StockPage() {
     receiveStockBatch,
     toggleStockQuarantine,
     removeStockBatch,
+    importStocksBulk,
+    recordCsvExport,
   } = usePharmacy();
 
   const [nowMs] = useState(() => Date.now());
@@ -46,6 +50,7 @@ export default function StockPage() {
     "ALL" | "GOOD" | "SOON" | "EXPIRED" | "QUARANTINED" | "DEPLETED"
   >("ALL");
   const [modalOpen, setModalOpen] = useState(false);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<StockBatchRecord | null>(null);
 
   const [drugId, setDrugId] = useState("");
@@ -153,21 +158,76 @@ export default function StockPage() {
     }
   }
 
+  async function handleExportCsv() {
+    const headers = [
+      "drugName",
+      "supplierName",
+      "batchNo",
+      "quantity",
+      "remaining",
+      `buyingPrice_${settings.currency}`,
+      `sellingPrice_${settings.currency}`,
+      "expiryDate",
+      "quarantined",
+      "status",
+    ];
+    const rows = filtered.map((b) => [
+      b.drugName,
+      b.supplierName,
+      b.batchNo || "",
+      b.quantity,
+      b.remaining,
+      fromCents(b.buyingPrice).toFixed(2),
+      fromCents(b.sellingPrice).toFixed(2),
+      b.expiryDate.toISOString().slice(0, 10),
+      b.quarantined ? "YES" : "NO",
+      getBatchStatus(b, nowMs, soonMs),
+    ]);
+    const csv = buildCsv(headers, rows);
+    downloadCsv(
+      `raone-suwa-seva-stock-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+    );
+    await recordCsvExport("Stock Batches", filtered.length);
+  }
+
   return (
     <>
       <PageHeader
         title="Stock & FEFO Batches"
         subtitle="Earliest-expiry batches are dispensed first; quarantined batches are isolated"
         action={
-          isManager && (
+          <div className="flex flex-wrap gap-2">
             <Button
-              onClick={openModal}
-              disabled={drugs.length === 0 || suppliers.length === 0}
+              type="button"
+              variant="secondary"
+              disabled={filtered.length === 0}
+              onClick={() => void handleExportCsv()}
             >
-              <Plus className="h-4 w-4" />
-              Receive Stock Batch
+              <FileSpreadsheet className="h-4 w-4" />
+              Export CSV
             </Button>
-          )
+            {isManager && (
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={drugs.length === 0 || suppliers.length === 0}
+                  onClick={() => setCsvImportOpen(true)}
+                >
+                  <Upload className="h-4 w-4" />
+                  Import CSV
+                </Button>
+                <Button
+                  onClick={openModal}
+                  disabled={drugs.length === 0 || suppliers.length === 0}
+                >
+                  <Plus className="h-4 w-4" />
+                  Receive Stock Batch
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
 
@@ -401,6 +461,162 @@ export default function StockPage() {
         pending={pending}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleDelete()}
+      />
+
+      <CsvImportModal<{
+        drug: DrugRecord;
+        supplier: SupplierRecord;
+        batchNo?: string;
+        quantity: number;
+        buyingPriceCents: number;
+        sellingPriceCents: number;
+        expiryDate: Date;
+      }>
+        open={csvImportOpen}
+        onClose={() => setCsvImportOpen(false)}
+        title="Bulk Receive Stock Batches (CSV)"
+        description="Feed multiple supplier shipments into FEFO inventory at once. Medicine names (or barcodes) and supplier names must match existing records."
+        templateFilename="raone-stock-batches-template.csv"
+        templateHeaders={[
+          "drugName",
+          "supplierName",
+          "batchNo",
+          "quantity",
+          "buyingPrice",
+          "sellingPrice",
+          "expiryDate",
+        ]}
+        templateSampleRows={[
+          [
+            drugs[0]?.name || "Paracetamol 500mg",
+            suppliers[0]?.name || "Ceylon Med Distributors",
+            "LOT-2027-01",
+            "200",
+            "0.90",
+            "1.50",
+            "2028-06-30",
+          ],
+        ]}
+        parseAndValidate={(records) => {
+          const valid: {
+            drug: DrugRecord;
+            supplier: SupplierRecord;
+            batchNo?: string;
+            quantity: number;
+            buyingPriceCents: number;
+            sellingPriceCents: number;
+            expiryDate: Date;
+          }[] = [];
+          const errors: CsvValidationError[] = [];
+
+          const drugByName = new Map(
+            drugs.map((d) => [d.name.trim().toLowerCase(), d]),
+          );
+          const drugByBarcode = new Map(
+            drugs
+              .filter((d) => d.barcode)
+              .map((d) => [d.barcode!.trim().toLowerCase(), d]),
+          );
+          const supplierByName = new Map(
+            suppliers.map((s) => [s.name.trim().toLowerCase(), s]),
+          );
+
+          for (const rec of records) {
+            const d = rec.data;
+            const drugKey = (d.drugname || d.medicine || d.name || "").trim().toLowerCase();
+            const barcodeKey = (d.barcode || d.sku || "").trim().toLowerCase();
+            const supplierKey = (d.suppliername || d.supplier || "").trim().toLowerCase();
+            const batch = (d.batchno || d.lot || "").trim();
+
+            const drug =
+              drugByName.get(drugKey) ||
+              (barcodeKey ? drugByBarcode.get(barcodeKey) : undefined);
+            if (!drug) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Medicine "${d.drugname || d.medicine || d.barcode || ""}" not found in Drugs Catalog.`,
+              });
+              continue;
+            }
+
+            const supplier = supplierByName.get(supplierKey);
+            if (!supplier) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Supplier "${d.suppliername || d.supplier || ""}" not found in Suppliers.`,
+              });
+              continue;
+            }
+
+            const qty = Number(d.quantity || d.qty || "");
+            if (!Number.isInteger(qty) || qty <= 0) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Quantity must be a positive whole number (got "${d.quantity || ""}").`,
+              });
+              continue;
+            }
+
+            let buyCents: number;
+            let sellCents: number;
+            try {
+              buyCents = toCents(
+                d.buyingprice || d[`buyingprice${settings.currency.toLowerCase()}`] || "0",
+              );
+              sellCents = toCents(
+                d.sellingprice || d[`sellingprice${settings.currency.toLowerCase()}`] || "0",
+              );
+            } catch {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: "Invalid buying or selling price format.",
+              });
+              continue;
+            }
+
+            if (sellCents <= 0 || sellCents < buyCents) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: "Selling price must be > 0 and >= buying price.",
+              });
+              continue;
+            }
+
+            const exp = new Date((d.expirydate || d.expiry || "").trim());
+            if (Number.isNaN(exp.getTime()) || exp.getTime() <= Date.now()) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Expiry date "${d.expirydate || ""}" must be a valid future date (YYYY-MM-DD).`,
+              });
+              continue;
+            }
+
+            valid.push({
+              drug,
+              supplier,
+              batchNo: batch.slice(0, FIELD_LIMITS.batchNoMax) || undefined,
+              quantity: qty,
+              buyingPriceCents: buyCents,
+              sellingPriceCents: sellCents,
+              expiryDate: exp,
+            });
+          }
+
+          return {
+            valid,
+            errors,
+            previewHeaders: ["Medicine", "Supplier", "Batch", "Qty", "Sell", "Expiry"],
+            getPreviewCells: (item) => [
+              item.drug.name,
+              item.supplier.name,
+              item.batchNo || "—",
+              String(item.quantity),
+              formatMoney(item.sellingPriceCents, settings.currency),
+              item.expiryDate.toISOString().slice(0, 10),
+            ],
+          };
+        }}
+        onImport={importStocksBulk}
       />
     </>
   );

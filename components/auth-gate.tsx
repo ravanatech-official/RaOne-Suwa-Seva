@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowRight,
+  BellRing,
   Database,
   FlaskConical,
   Loader2,
@@ -12,7 +15,9 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  X,
 } from "lucide-react";
+import { formatChangesInline, parseChanges } from "@/lib/audit-diff";
 import { usePharmacy } from "./firebase-provider";
 import { Button, Card } from "./ui";
 import { Sidebar } from "./sidebar";
@@ -39,6 +44,9 @@ export function AuthGate({
     resetDemoData,
     resendVerification,
     logout,
+    latestAlertEvent,
+    dismissAuditAlert,
+    unreadAuditCount,
   } = usePharmacy();
 
   useEffect(() => {
@@ -233,6 +241,58 @@ export function AuthGate({
               </div>
             </Card>
           )}
+          {isManager && latestAlertEvent && (() => {
+            const parsedDiffs = parseChanges(latestAlertEvent.changes);
+            const inlineSummary = formatChangesInline(parsedDiffs, 3);
+            return (
+              <Card className="no-print mb-5 border-amber-400/45 bg-amber-500/10 px-4 py-3 text-xs text-amber-50 shadow-[0_0_24px_-8px_rgba(245,158,11,0.45)]">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded border border-amber-400/35 bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                          Live Change Alert
+                        </span>
+                        <span className="font-semibold text-white">
+                          {latestAlertEvent.userName}
+                        </span>
+                        <span className="font-mono text-[11px] text-amber-200/90">
+                          {latestAlertEvent.action}
+                        </span>
+                        <span className="text-[11px] text-amber-200/65">
+                          {latestAlertEvent.createdAt.toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <p className="text-sky-100/90">{latestAlertEvent.description}</p>
+                      {inlineSummary && (
+                        <p className="truncate font-mono text-[11px] text-amber-200/95">
+                          Diff: {inlineSummary}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Link
+                      href="/audit"
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-xs font-medium text-amber-100 transition hover:bg-amber-500/30"
+                    >
+                      Inspect Diffs{unreadAuditCount > 1 ? ` (${unreadAuditCount})` : ""}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={dismissAuditAlert}
+                      aria-label="Dismiss change alert"
+                      className="rounded-md p-1 text-amber-200/75 hover:bg-amber-500/20 hover:text-white"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </Card>
+            );
+          })()}
           {children}
         </div>
       </main>

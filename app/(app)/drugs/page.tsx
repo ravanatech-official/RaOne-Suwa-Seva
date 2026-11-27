@@ -1,8 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Edit3, Plus, Search, Trash2 } from "lucide-react";
+import { Edit3, FileSpreadsheet, Plus, Search, Trash2, Upload } from "lucide-react";
+import { CsvImportModal, type CsvValidationError } from "@/components/csv-import-modal";
 import { usePharmacy } from "@/components/firebase-provider";
+import { buildCsv, downloadCsv } from "@/lib/csv";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import {
   DRUG_CATEGORIES,
@@ -26,14 +28,23 @@ import {
 } from "@/components/ui";
 
 export default function DrugsPage() {
-  const { isAuthorized, isManager, drugsWithStock, settings, saveDrug, removeDrug } =
-    usePharmacy();
+  const {
+    isAuthorized,
+    isManager,
+    drugsWithStock,
+    settings,
+    saveDrug,
+    removeDrug,
+    importDrugsBulk,
+    recordCsvExport,
+  } = usePharmacy();
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "IN" | "LOW" | "OUT">("ALL");
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [editing, setEditing] = useState<DrugWithLiveStock | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DrugWithLiveStock | null>(null);
 
@@ -158,18 +169,72 @@ export default function DrugsPage() {
     }
   }
 
+  async function handleExportCsv() {
+    const headers = [
+      "name",
+      "genericName",
+      "category",
+      "barcode",
+      "form",
+      "unit",
+      `price_${settings.currency}`,
+      "reorderLevel",
+      "availableStock",
+      "nearestExpiry",
+    ];
+    const rows = filtered.map((d) => [
+      d.name,
+      d.genericName || "",
+      d.category || "Other",
+      d.barcode || "",
+      d.form,
+      d.unit,
+      fromCents(d.price).toFixed(2),
+      d.reorderLevel,
+      d.available,
+      d.nearestExpiry ? d.nearestExpiry.toISOString().slice(0, 10) : "",
+    ]);
+    const csv = buildCsv(headers, rows);
+    downloadCsv(
+      `raone-suwa-seva-drugs-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+    );
+    await recordCsvExport("Drugs Catalog", filtered.length);
+  }
+
   return (
     <>
       <PageHeader
         title="Drugs Catalog"
         subtitle="Clinical formulary with live FEFO availability"
         action={
-          isManager && (
-            <Button onClick={openCreate}>
-              <Plus className="h-4 w-4" />
-              Add Medicine
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={filtered.length === 0}
+              onClick={() => void handleExportCsv()}
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Export CSV
             </Button>
-          )
+            {isManager && (
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setCsvImportOpen(true)}
+                >
+                  <Upload className="h-4 w-4" />
+                  Import CSV
+                </Button>
+                <Button onClick={openCreate}>
+                  <Plus className="h-4 w-4" />
+                  Add Medicine
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
 
@@ -433,6 +498,159 @@ export default function DrugsPage() {
         pending={pending}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDelete()}
+      />
+
+      <CsvImportModal<{
+        name: string;
+        genericName?: string;
+        category?: string;
+        barcode?: string;
+        form: string;
+        unit: string;
+        priceCents: number;
+        reorderLevel: number;
+      }>
+        open={csvImportOpen}
+        onClose={() => setCsvImportOpen(false)}
+        title="Bulk Import Medicines (CSV)"
+        description="Upload a CSV spreadsheet to feed multiple medicines into the Drugs Catalog at once. Duplicate names already in the catalog or file are safely flagged."
+        templateFilename="raone-drugs-template.csv"
+        templateHeaders={[
+          "name",
+          "genericName",
+          "category",
+          "barcode",
+          "form",
+          "unit",
+          "price",
+          "reorderLevel",
+        ]}
+        templateSampleRows={[
+          [
+            "Cetirizine 10mg",
+            "Cetirizine Hydrochloride",
+            "Respiratory",
+            "890100100099",
+            "Tablet",
+            "tabs",
+            "1.25",
+            "30",
+          ],
+          [
+            "Azithromycin 500mg",
+            "Azithromycin",
+            "Antibiotic",
+            "890100100100",
+            "Tablet",
+            "tabs",
+            "5.80",
+            "20",
+          ],
+        ]}
+        parseAndValidate={(records) => {
+          const valid: {
+            name: string;
+            genericName?: string;
+            category?: string;
+            barcode?: string;
+            form: string;
+            unit: string;
+            priceCents: number;
+            reorderLevel: number;
+          }[] = [];
+          const errors: CsvValidationError[] = [];
+          const existingNames = new Set(
+            drugsWithStock.map((d) => d.name.trim().toLowerCase()),
+          );
+          const seenInCsv = new Set<string>();
+
+          for (const rec of records) {
+            const d = rec.data;
+            const rawName = (d.name || d.drugname || d.medicinename || d.brandname || "").trim();
+            const rawGeneric = (d.genericname || d.generic || "").trim();
+            const rawCategory = (d.category || "Other").trim();
+            const rawBarcode = (d.barcode || d.sku || "").trim();
+            const rawForm = (d.form || d.dosageform || "Tablet").trim();
+            const rawUnit = (d.unit || d.dispensingunit || "tabs").trim();
+            const rawPrice = (d.price || d[`price${settings.currency.toLowerCase()}`] || d.unitprice || "").trim();
+            const rawReorder = (d.reorderlevel || String(settings.lowStockThreshold)).trim();
+
+            if (!rawName || rawName.length > FIELD_LIMITS.drugNameMax) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Invalid or missing medicine name (max ${FIELD_LIMITS.drugNameMax} chars).`,
+              });
+              continue;
+            }
+            const nameKey = rawName.toLowerCase();
+            if (existingNames.has(nameKey) || seenInCsv.has(nameKey)) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Medicine "${rawName}" already exists in catalog or appears twice in CSV.`,
+              });
+              continue;
+            }
+            if (!rawForm || rawForm.length > FIELD_LIMITS.formMax) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Invalid dosage form "${rawForm}".`,
+              });
+              continue;
+            }
+            if (!rawUnit || rawUnit.length > FIELD_LIMITS.unitMax) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Invalid unit "${rawUnit}".`,
+              });
+              continue;
+            }
+            let priceCents: number;
+            try {
+              priceCents = toCents(rawPrice || "0");
+            } catch {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Invalid price "${rawPrice}".`,
+              });
+              continue;
+            }
+            const reorder = Number(rawReorder);
+            if (!Number.isFinite(reorder) || reorder < 0) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Invalid reorder level "${rawReorder}".`,
+              });
+              continue;
+            }
+
+            seenInCsv.add(nameKey);
+            valid.push({
+              name: rawName,
+              genericName: rawGeneric.slice(0, FIELD_LIMITS.genericNameMax) || undefined,
+              category: rawCategory.slice(0, FIELD_LIMITS.categoryMax) || "Other",
+              barcode: rawBarcode.slice(0, FIELD_LIMITS.barcodeMax) || undefined,
+              form: rawForm,
+              unit: rawUnit,
+              priceCents,
+              reorderLevel: Math.floor(reorder),
+            });
+          }
+
+          return {
+            valid,
+            errors,
+            previewHeaders: ["Medicine", "Category", "Form", "Unit", "Price", "Reorder"],
+            getPreviewCells: (item) => [
+              item.name,
+              item.category || "Other",
+              item.form,
+              item.unit,
+              formatMoney(item.priceCents, settings.currency),
+              String(item.reorderLevel),
+            ],
+          };
+        }}
+        onImport={importDrugsBulk}
       />
     </>
   );

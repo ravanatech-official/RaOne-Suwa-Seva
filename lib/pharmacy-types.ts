@@ -22,7 +22,10 @@ export const FIELD_LIMITS = {
   serialMax: 48,
   customerNameMax: 120,
   actionMax: 48,
-  descriptionMax: 400,
+  descriptionMax: 600,
+  entityMax: 64,
+  targetMax: 140,
+  changesMax: 1800,
   companyNameMax: 80,
   appNameMax: 80,
   currencyMax: 8,
@@ -180,6 +183,9 @@ export interface AuditEventRecord {
   userName: string;
   action: string;
   description: string;
+  entity?: string;
+  target?: string;
+  changes?: string;
   createdAt: Date;
 }
 

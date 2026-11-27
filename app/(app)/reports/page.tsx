@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, FileSpreadsheet, Loader2, Printer } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
+import { buildCsv, downloadCsv } from "@/lib/csv";
 import { parseRange, toDateInput } from "@/lib/dates";
 import { formatMoney, fromCents } from "@/lib/money";
 import { SaleItemRecord, SaleRecord } from "@/lib/pharmacy-types";
@@ -18,13 +19,8 @@ import {
   Th,
 } from "@/components/ui";
 
-function csvSafe(value: string): string {
-  const cell = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return `"${cell.replace(/"/g, '""')}"`;
-}
-
 export default function ReportsPage() {
-  const { sales, settings, fetchSaleItems } = usePharmacy();
+  const { sales, settings, fetchSaleItems, recordCsvExport } = usePharmacy();
 
   const defaultRange = useMemo(() => parseRange(), []);
   const [fromStr, setFromStr] = useState(() => toDateInput(defaultRange.start));
@@ -114,20 +110,19 @@ export default function ReportsPage() {
   }
 
   async function exportCsv() {
-    const rows: string[][] = [
-      [
-        "Receipt",
-        "Date",
-        "Payment Method",
-        "Patient",
-        "Drug",
-        "Quantity",
-        "Unit",
-        `Unit Price (${settings.currency})`,
-        `Line Total (${settings.currency})`,
-        "Served By",
-      ],
+    const headers = [
+      "Receipt",
+      "Date",
+      "Payment Method",
+      "Patient",
+      "Drug",
+      "Quantity",
+      "Unit",
+      `Unit Price (${settings.currency})`,
+      `Line Total (${settings.currency})`,
+      "Served By",
     ];
+    const rows: unknown[][] = [];
 
     for (const s of filteredSales) {
       const lines = s.items ?? itemsBySale[s.id] ?? (await fetchSaleItems(s.id));
@@ -138,7 +133,7 @@ export default function ReportsPage() {
           s.paymentMethod,
           s.customerName || "Walk-in",
           it.drugName,
-          String(it.quantity),
+          it.quantity,
           it.unit,
           fromCents(it.price).toFixed(2),
           fromCents(it.price * it.quantity).toFixed(2),
@@ -147,14 +142,9 @@ export default function ReportsPage() {
       }
     }
 
-    const csv = rows.map((r) => r.map(csvSafe).join(",")).join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `raone-suwa-seva-sales-${fromStr}-to-${toStr}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const csv = buildCsv(headers, rows);
+    downloadCsv(`raone-suwa-seva-sales-${fromStr}-to-${toStr}.csv`, csv);
+    await recordCsvExport("Sales Line Items", rows.length);
   }
 
   async function downloadSaleReceipt(sale: SaleRecord) {

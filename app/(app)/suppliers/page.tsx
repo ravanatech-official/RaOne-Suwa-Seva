@@ -1,9 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Edit3, Plus, Search, Trash2 } from "lucide-react";
+import { Edit3, FileSpreadsheet, Plus, Search, Trash2, Upload } from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
+import { CsvImportModal, type CsvValidationError } from "@/components/csv-import-modal";
 import { usePharmacy } from "@/components/firebase-provider";
+import { buildCsv, downloadCsv } from "@/lib/csv";
 import { FIELD_LIMITS, SupplierRecord } from "@/lib/pharmacy-types";
 import {
   Button,
@@ -19,10 +21,18 @@ import {
 } from "@/components/ui";
 
 function SuppliersView() {
-  const { isAuthorized, suppliers, stocks, saveSupplier, removeSupplier } =
-    usePharmacy();
+  const {
+    isAuthorized,
+    suppliers,
+    stocks,
+    saveSupplier,
+    removeSupplier,
+    importSuppliersBulk,
+    recordCsvExport,
+  } = usePharmacy();
   const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [editing, setEditing] = useState<SupplierRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SupplierRecord | null>(null);
 
@@ -104,16 +114,60 @@ function SuppliersView() {
     }
   }
 
+  async function handleExportCsv() {
+    const headers = [
+      "name",
+      "phone",
+      "email",
+      "location",
+      "address",
+      "activeBatches",
+    ];
+    const rows = filtered.map((s) => [
+      s.name,
+      s.phone,
+      s.email || "",
+      s.location || "",
+      s.address || "",
+      batchCounts.get(s.id) ?? 0,
+    ]);
+    const csv = buildCsv(headers, rows);
+    downloadCsv(
+      `raone-suwa-seva-suppliers-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+    );
+    await recordCsvExport("Suppliers", filtered.length);
+  }
+
   return (
     <>
       <PageHeader
         title="Suppliers"
         subtitle="Verified pharmaceutical distributors and vendors"
         action={
-          <Button onClick={openCreate}>
-            <Plus className="h-4 w-4" />
-            Add Supplier
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={filtered.length === 0}
+              onClick={() => void handleExportCsv()}
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Export CSV
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setCsvImportOpen(true)}
+            >
+              <Upload className="h-4 w-4" />
+              Import CSV
+            </Button>
+            <Button onClick={openCreate}>
+              <Plus className="h-4 w-4" />
+              Add Supplier
+            </Button>
+          </div>
         }
       />
 
@@ -256,6 +310,98 @@ function SuppliersView() {
         pending={pending}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDelete()}
+      />
+
+      <CsvImportModal<{
+        name: string;
+        phone: string;
+        email?: string;
+        location?: string;
+        address?: string;
+      }>
+        open={csvImportOpen}
+        onClose={() => setCsvImportOpen(false)}
+        title="Bulk Import Suppliers (CSV)"
+        description="Upload a CSV list of verified pharmaceutical vendors and distributors. Required columns: name, phone."
+        templateFilename="raone-suppliers-template.csv"
+        templateHeaders={["name", "phone", "email", "location", "address"]}
+        templateSampleRows={[
+          [
+            "Lanka Pharma Logistics",
+            "+94 11 268 4400",
+            "orders@lankapharma.lk",
+            "Colombo",
+            "42 Baseline Rd, Colombo 09",
+          ],
+        ]}
+        parseAndValidate={(records) => {
+          const valid: {
+            name: string;
+            phone: string;
+            email?: string;
+            location?: string;
+            address?: string;
+          }[] = [];
+          const errors: CsvValidationError[] = [];
+          const existing = new Set(
+            suppliers.map((s) => s.name.trim().toLowerCase()),
+          );
+          const seen = new Set<string>();
+
+          for (const rec of records) {
+            const d = rec.data;
+            const rawName = (d.name || d.suppliername || d.vendor || "").trim();
+            const rawPhone = (d.phone || d.telephone || d.contact || "").trim();
+            const rawEmail = (d.email || "").trim();
+            const rawLoc = (d.location || d.city || "").trim();
+            const rawAddr = (d.address || d.streetaddress || "").trim();
+
+            if (!rawName || rawName.length > FIELD_LIMITS.supplierNameMax) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Invalid or missing supplier name (max ${FIELD_LIMITS.supplierNameMax} chars).`,
+              });
+              continue;
+            }
+            const key = rawName.toLowerCase();
+            if (existing.has(key) || seen.has(key)) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Supplier "${rawName}" already exists or is duplicated in CSV.`,
+              });
+              continue;
+            }
+            if (!rawPhone || rawPhone.length > FIELD_LIMITS.phoneMax) {
+              errors.push({
+                rowNumber: rec.rowNumber,
+                message: `Supplier "${rawName}" requires a valid phone number.`,
+              });
+              continue;
+            }
+
+            seen.add(key);
+            valid.push({
+              name: rawName,
+              phone: rawPhone,
+              email: rawEmail.slice(0, FIELD_LIMITS.emailMax) || undefined,
+              location: rawLoc.slice(0, FIELD_LIMITS.locationMax) || undefined,
+              address: rawAddr.slice(0, FIELD_LIMITS.addressMax) || undefined,
+            });
+          }
+
+          return {
+            valid,
+            errors,
+            previewHeaders: ["Supplier", "Phone", "Email", "Location"],
+            getPreviewCells: (item) => [
+              item.name,
+              item.phone,
+              item.email || "—",
+              item.location || "—",
+            ],
+          };
+        }}
+        onImport={importSuppliersBulk}
       />
     </>
   );

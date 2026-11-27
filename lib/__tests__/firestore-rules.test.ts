@@ -45,6 +45,7 @@ describe("firestore.rules security invariants", () => {
 
   it("blocks shadow fields, non-admin audit deletion, and unprivileged list queries", () => {
     expect(rules).toMatch(/match \/auditEvents\/\{eventId\}[\s\S]*allow update, delete: if false;/);
+    expect(rules).toMatch(/function isValidAuditEvent[\s\S]*'entity', 'target', 'changes'/);
     expect(rules).not.toMatch(/allow list:\s*if isSignedIn\(\);/);
     expect(rules).not.toMatch(/allow read:\s*if isSignedIn\(\);/);
     expect(rules).toContain("settingId == 'pharmacy'");

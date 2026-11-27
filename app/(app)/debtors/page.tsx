@@ -1,8 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Banknote, Plus } from "lucide-react";
+import { Banknote, FileSpreadsheet, Plus } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
+import { buildCsv, downloadCsv } from "@/lib/csv";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { DebtorRecord, FIELD_LIMITS } from "@/lib/pharmacy-types";
 import {
@@ -27,6 +28,7 @@ export default function DebtorsPage() {
     settings,
     createCreditDebtor,
     recordDebtorRepayment,
+    recordCsvExport,
   } = usePharmacy();
   const sellableDrugs = useMemo(
     () => drugsWithStock.filter((d) => d.available > 0 && d.price > 0),
@@ -139,16 +141,58 @@ export default function DebtorsPage() {
     }
   }
 
+  async function handleExportCsv() {
+    const headers = [
+      "name",
+      "phone",
+      "drugName",
+      "quantity",
+      `amountOwed_${settings.currency}`,
+      `deposit_${settings.currency}`,
+      `balance_${settings.currency}`,
+      "settled",
+      "dueDate",
+    ];
+    const rows = debtors.map((d) => [
+      d.name,
+      d.phone,
+      d.drugName,
+      d.quantity,
+      fromCents(d.amountOwed).toFixed(2),
+      fromCents(d.deposit).toFixed(2),
+      fromCents(Math.max(0, d.amountOwed - d.deposit)).toFixed(2),
+      d.settled ? "SETTLED" : "ACTIVE",
+      d.dueDate ? d.dueDate.toISOString().slice(0, 10) : "",
+    ]);
+    const csv = buildCsv(headers, rows);
+    downloadCsv(
+      `raone-suwa-seva-debtors-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+    );
+    await recordCsvExport("Debtors", debtors.length);
+  }
+
   return (
     <>
       <PageHeader
         title="Debtors & Credit Ledger"
         subtitle={`${active.length} active · ${formatMoney(totalOutstanding, settings.currency)} outstanding`}
         action={
-          <Button onClick={openAdd} disabled={sellableDrugs.length === 0}>
-            <Plus className="h-4 w-4" />
-            New Credit Sale
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={debtors.length === 0}
+              onClick={() => void handleExportCsv()}
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Export CSV
+            </Button>
+            <Button onClick={openAdd} disabled={sellableDrugs.length === 0}>
+              <Plus className="h-4 w-4" />
+              New Credit Sale
+            </Button>
+          </div>
         }
       />
 

@@ -21,10 +21,11 @@
   - **Firestore Rule Edge Gaps (`/firestore.rules`)**: Locked `/settings/{settingId}` strictly to `settingId == 'pharmacy'`, made `/users/{userId}.email` immutable on updates, and enforced `isValidSale` / `isValidSaleItem` invariants on Admin sale updates.
   - **Framework Advisories (`/package.json`)**: Upgraded `next` and `eslint-config-next` from `16.4.3` to `16.4.6` to eliminate all 7 Next.js security advisories (`<=16.4.4`). Remaining transitive advisories in `bun audit` sit inside upstream `@grpc/grpc-js` (used internally by Firebase SDK) and `effect` (dev/CLI dependency under unused `prisma`), neither of which is exposed to client inputs.
   - **Demo Mode Data Isolation (`/lib/demo-sandbox.ts`, `/components/firebase-provider.tsx`)**: Built an unrestricted Demo Sandbox that runs 100% in local React memory with zero Firestore reads/writes and zero token persistence, keeping live `suwaseva-db` inventory, customer debt PII, and staff accounts completely unreachable during demos.
+  - **CSV Security & Bounded Audit Diffs (`/lib/csv.ts`, `/lib/audit-diff.ts`, `/firestore.rules`)**: Enforced formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`) on all CSV exports, strict 2 MB / 500-row upload caps + `FIELD_LIMITS` validation on CSV imports, and bounded character-level `before -> after` diff tracking (`changes <= 1800`) inside append-only `/auditEvents` for Owner governance.
 
 - **Safeguards Verified:**
   - Firestore rules enforce `email_verified == true`, database-backed `MANAGER`/`PHARMACIST` RBAC, `request.time` server timestamps, referential integrity (`exists` / `existsAfter` / `getAfter`), positive integer money/quantity invariants, and append-only `/auditEvents`.
-  - Automated security test suite (`/lib/__tests__/firestore-rules.test.ts` and `/lib/__tests__/security-hardening.test.ts`), ESLint Firestore rules plugin, TypeScript typecheck, and Next.js production build all pass cleanly.
+  - Automated test suite (`/lib/__tests__/firestore-rules.test.ts`, `/lib/__tests__/security-hardening.test.ts`, `/lib/__tests__/csv-and-diff.test.ts`), ESLint Firestore rules plugin, TypeScript typecheck, and Next.js production build all pass cleanly.
 
 ---
 

@@ -164,13 +164,16 @@
     },
     "AuditEvent": {
       "title": "AuditEvent",
-      "description": "Append-only operational and security audit event",
+      "description": "Append-only operational and security audit event with field-level diff payload",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "action": { "type": "string", "minLength": 1, "maxLength": 48 },
-        "description": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "entity": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "changes": { "type": "string", "maxLength": 1800 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "userName", "action", "description", "createdAt"]

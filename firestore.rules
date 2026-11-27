@@ -155,11 +155,14 @@ service cloud.firestore {
 
     function isValidAuditEvent(data) {
       return data.keys().hasAll(['userId', 'userName', 'action', 'description', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'userName', 'action', 'description', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'userName', 'action', 'description', 'entity', 'target', 'changes', 'createdAt'])
         && isValidId(data.userId)
         && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 48
-        && data.description is string && data.description.size() >= 1 && data.description.size() <= 400
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 600
+        && (!('entity' in data) || (data.entity is string && data.entity.size() >= 1 && data.entity.size() <= 64))
+        && (!('target' in data) || (data.target is string && data.target.size() >= 1 && data.target.size() <= 140))
+        && (!('changes' in data) || (data.changes is string && data.changes.size() <= 1800))
         && data.createdAt is timestamp;
     }
 
