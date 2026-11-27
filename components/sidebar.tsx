@@ -76,18 +76,18 @@ export function Sidebar() {
   return (
     <>
       {/* Mobile top bar */}
-      <div className="no-print flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden">
+      <div className="no-print flex items-center justify-between border-b border-[#14396b] bg-[#04142c]/95 px-4 py-3 backdrop-blur-sm md:hidden">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-white">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-white shadow-[0_0_16px_rgba(40,168,234,0.55)]">
             <ShieldPlus className="h-4 w-4" />
           </div>
-          <span className="text-sm font-semibold text-slate-900">
+          <span className="text-sm font-semibold text-sky-50">
             {settings.appName}
           </span>
         </div>
         <button
           onClick={() => setOpen((o) => !o)}
-          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+          className="rounded-lg p-2 text-sky-200 hover:bg-[#0b254b]"
           aria-label="Toggle navigation"
         >
           {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -96,27 +96,27 @@ export function Sidebar() {
 
       <aside
         className={clsx(
-          "no-print flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white md:sticky md:top-0 md:h-screen",
+          "no-print flex w-64 shrink-0 flex-col border-r border-[#14396b] bg-[#04142c]/95 backdrop-blur-md md:sticky md:top-0 md:h-screen",
           open ? "block" : "hidden md:flex",
         )}
       >
         {/* Brand Header */}
-        <div className="border-b border-slate-100 px-5 py-4">
+        <div className="border-b border-[#11305c] px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-600 text-white">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-brand-400 to-brand-700 text-white shadow-[0_0_20px_rgba(40,168,234,0.55)]">
               <ShieldPlus className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold tracking-tight text-slate-900">
+              <p className="truncate text-sm font-semibold tracking-tight text-sky-50">
                 {settings.appName}
               </p>
-              <p className="truncate text-xs text-slate-500">
+              <p className="truncate text-xs text-sky-300/75">
                 {settings.companyName}
               </p>
             </div>
           </div>
-          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-slate-400">
-            <Activity className="h-3 w-3 text-brand-600" />
+          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-sky-300/70">
+            <Activity className="h-3 w-3 text-brand-400" />
             <span className="truncate">{settings.branchName}</span>
           </div>
         </div>
@@ -130,7 +130,7 @@ export function Sidebar() {
             if (visible.length === 0) return null;
             return (
               <div key={group.title}>
-                <p className="px-3 pb-1.5 text-xs font-medium text-slate-400">
+                <p className="px-3 pb-1.5 text-xs font-medium text-sky-400/60">
                   {group.title}
                 </p>
                 <div className="space-y-0.5">
@@ -147,14 +147,14 @@ export function Sidebar() {
                         className={clsx(
                           "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition whitespace-nowrap",
                           active
-                            ? "bg-brand-50 text-brand-700"
-                            : "text-slate-600 hover:bg-slate-50 hover:text-slate-900",
+                            ? "border border-brand-400/35 bg-brand-600/25 text-white shadow-[0_0_18px_-6px_rgba(40,168,234,0.6)]"
+                            : "border border-transparent text-sky-200/80 hover:bg-[#0b254b] hover:text-white",
                         )}
                       >
                         <Icon
                           className={clsx(
                             "h-4 w-4 shrink-0",
-                            active ? "text-brand-600" : "text-slate-400",
+                            active ? "text-brand-300" : "text-sky-400/65",
                           )}
                         />
                         {item.label}
@@ -168,16 +168,16 @@ export function Sidebar() {
         </nav>
 
         {/* User Profile & Sign Out */}
-        <div className="border-t border-slate-100 p-3">
+        <div className="border-t border-[#11305c] p-3">
           <div className="mb-2 flex items-center gap-3 rounded-lg px-2 py-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-brand-400/40 bg-brand-700 text-xs font-semibold text-white">
               {initials || "RS"}
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-slate-900">
+              <p className="truncate text-sm font-medium text-sky-50">
                 {fullName}
               </p>
-              <p className="truncate text-xs text-slate-500">
+              <p className="truncate text-xs text-sky-300/75">
                 {isManager ? "Manager" : "Pharmacist"} · {profile?.pfno || "SSO"}
               </p>
             </div>
@@ -185,7 +185,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void logout()}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-600 transition hover:bg-red-50"
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
           >
             <LogOut className="h-4 w-4 shrink-0" />
             Sign out

@@ -197,8 +197,8 @@ export default function StockPage() {
               onClick={() => setFilter(key)}
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
                 filter === key
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:bg-slate-100"
+                  ? "bg-brand-600 text-white shadow-xs"
+                  : "text-sky-200/75 hover:bg-[#0b254b] hover:text-white"
               }`}
             >
               {label}
@@ -228,12 +228,12 @@ export default function StockPage() {
               {filtered.map((b) => {
                 const st = getBatchStatus(b, nowMs, soonMs);
                 return (
-                  <tr key={b.id} className="hover:bg-slate-50/60">
-                    <Td className="font-medium text-slate-900">{b.drugName}</Td>
-                    <Td className="font-mono text-xs text-slate-500">
+                  <tr key={b.id} className="hover:bg-[#0b254b]/60">
+                    <Td className="font-medium text-sky-50">{b.drugName}</Td>
+                    <Td className="font-mono text-xs text-sky-300/70">
                       {b.batchNo || "—"}
                     </Td>
-                    <Td className="text-xs text-slate-600">{b.supplierName}</Td>
+                    <Td className="text-xs text-sky-200/80">{b.supplierName}</Td>
                     <Td className="font-mono text-xs tabular-nums">
                       {b.remaining} / {b.quantity}
                     </Td>
@@ -241,7 +241,7 @@ export default function StockPage() {
                       {formatMoney(b.buyingPrice, settings.currency)} /{" "}
                       {formatMoney(b.sellingPrice, settings.currency)}
                     </Td>
-                    <Td className="text-xs text-slate-600 tabular-nums">
+                    <Td className="text-xs text-sky-200/80 tabular-nums">
                       {b.expiryDate.toLocaleDateString()}
                     </Td>
                     <Td>
@@ -263,7 +263,7 @@ export default function StockPage() {
                           <button
                             type="button"
                             onClick={() => void handleQuarantine(b)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-50"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/15"
                           >
                             {b.quarantined ? (
                               <>
@@ -280,7 +280,7 @@ export default function StockPage() {
                           <button
                             type="button"
                             onClick={() => setDeleteTarget(b)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/15"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             Delete
@@ -372,17 +372,17 @@ export default function StockPage() {
             onChange={(e) => setExpiryDate(e.target.value)}
             required
           />
-          <label className="flex items-center gap-2 text-xs text-slate-600">
+          <label className="flex items-center gap-2 text-xs text-sky-200/80">
             <input
               type="checkbox"
               checked={syncDrugPrice}
               onChange={(e) => setSyncDrugPrice(e.target.checked)}
-              className="rounded border-slate-300"
+              className="rounded border-[#1a4885]"
             />
             Update catalog selling price to match this batch
           </label>
           {error && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
               {error}
             </p>
           )}

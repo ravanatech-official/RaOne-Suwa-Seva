@@ -84,7 +84,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
+    <div className="flex min-h-screen items-center justify-center px-4 py-10">
       <motion.div
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
@@ -92,20 +92,20 @@ export default function LoginPage() {
         className="w-full max-w-md"
       >
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-brand-600 text-white">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-brand-400 to-brand-700 text-white shadow-[0_0_28px_rgba(40,168,234,0.65)]">
             <ShieldPlus className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-sky-50">
             RaOne Suwa Seva
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-sky-200/75">
             Pharmacy Operations &amp; FEFO Inventory · Ravana Tech
           </p>
         </div>
 
         {connectionStatus === "database-missing" && (
-          <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-900">
-            <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs leading-relaxed text-amber-200">
+            <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
             <div>
               <span className="font-semibold">suwaseva-db not provisioned yet:</span>{" "}
               You can sign in now, and run the Step 02 Cloud Shell script to create
@@ -123,19 +123,19 @@ export default function LoginPage() {
             disabled={pending}
             className="w-full py-2.5"
           >
-            <Mail className="h-4 w-4 text-brand-600" />
+            <Mail className="h-4 w-4 text-brand-300" />
             Continue with Google SSO
           </Button>
 
           <div className="my-5 flex items-center gap-3">
-            <div className="h-px flex-1 bg-slate-200" />
-            <span className="text-xs font-medium text-slate-400">
+            <div className="h-px flex-1 bg-[#14396b]" />
+            <span className="text-xs font-medium text-sky-300/60">
               or staff email
             </span>
-            <div className="h-px flex-1 bg-slate-200" />
+            <div className="h-px flex-1 bg-[#14396b]" />
           </div>
 
-          <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+          <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg border border-[#14396b] bg-[#04142b] p-1">
             <button
               type="button"
               onClick={() => {
@@ -144,8 +144,8 @@ export default function LoginPage() {
               }}
               className={`rounded-md py-1.5 text-xs font-medium transition ${
                 mode === "signin"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-brand-600 text-white shadow-xs"
+                  : "text-sky-200/70 hover:text-white"
               }`}
             >
               Sign in
@@ -158,8 +158,8 @@ export default function LoginPage() {
               }}
               className={`rounded-md py-1.5 text-xs font-medium transition ${
                 mode === "register"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                  ? "bg-brand-600 text-white shadow-xs"
+                  : "text-sky-200/70 hover:text-white"
               }`}
             >
               Request Staff Access
@@ -206,14 +206,14 @@ export default function LoginPage() {
             />
 
             {error && (
-              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <div className="flex items-start gap-2 rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
             {notice && (
-              <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              <div className="flex items-start gap-2 rounded-lg border border-brand-400/35 bg-brand-600/20 px-3 py-2 text-xs text-brand-100">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{notice}</span>
               </div>
@@ -231,7 +231,7 @@ export default function LoginPage() {
           </form>
         </Card>
 
-        <p className="mt-5 text-center text-xs text-slate-400">
+        <p className="mt-5 text-center text-xs text-sky-300/60">
           RaOne Suwa Seva · Powered by Ravana Tech · Project ravanatek
         </p>
       </motion.div>

@@ -213,7 +213,7 @@ service cloud.firestore {
     // Suppliers (Active staff can read; Manager-only writes)
     match /suppliers/{supplierId} {
       allow get: if isValidId(supplierId) && isStaffOrOwner();
-      allow list: if isStaffOrOwner() && existing().createdBy is string;
+      allow list: if isStaffOrOwner();
       allow create: if isValidId(supplierId)
         && isAdmin()
         && isValidSupplier(incoming())
@@ -233,7 +233,7 @@ service cloud.firestore {
     // Drugs catalog (Active staff can read; Manager-only writes)
     match /drugs/{drugId} {
       allow get: if isValidId(drugId) && isStaffOrOwner();
-      allow list: if isStaffOrOwner() && existing().createdBy is string;
+      allow list: if isStaffOrOwner();
       allow create: if isValidId(drugId)
         && isAdmin()
         && isValidDrug(incoming())
@@ -253,15 +253,15 @@ service cloud.firestore {
     // Stock batches (Manager creates/deletes/quarantines; active staff can decrement remaining atomically during POS/Debtor transactions)
     match /stocks/{stockId} {
       allow get: if isValidId(stockId) && isStaffOrOwner();
-      allow list: if isStaffOrOwner() && existing().drugId is string;
+      allow list: if isStaffOrOwner();
       allow create: if isValidId(stockId)
         && isAdmin()
         && isValidStock(incoming())
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/drugs/$(incoming().drugId))
-        && exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId));
+        && existsAfter(/databases/$(database)/documents/drugs/$(incoming().drugId))
+        && existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplierId));
       allow update: if isValidId(stockId)
         && isStaffOrOwner()
         && isValidStock(incoming())
@@ -285,7 +285,7 @@ service cloud.firestore {
     // Sales (Append-only ledger; immutable after creation except by Admin)
     match /sales/{saleId} {
       allow get: if isValidId(saleId) && isStaffOrOwner();
-      allow list: if isStaffOrOwner() && existing().soldBy is string;
+      allow list: if isStaffOrOwner();
       allow create: if isValidId(saleId)
         && isStaffOrOwner()
         && isValidSale(incoming())
@@ -296,7 +296,7 @@ service cloud.firestore {
       // Master Gate for sale line items
       match /items/{itemId} {
         allow get: if isValidId(saleId) && isValidId(itemId) && isStaffOrOwner();
-        allow list: if isValidId(saleId) && isStaffOrOwner() && existing().drugId is string;
+        allow list: if isValidId(saleId) && isStaffOrOwner();
         allow create: if isValidId(saleId)
           && isValidId(itemId)
           && isStaffOrOwner()
@@ -310,7 +310,7 @@ service cloud.firestore {
     // Debtors (Credit ledger with terminal settled lock)
     match /debtors/{debtorId} {
       allow get: if isValidId(debtorId) && isStaffOrOwner();
-      allow list: if isStaffOrOwner() && existing().createdBy is string;
+      allow list: if isStaffOrOwner();
       allow create: if isValidId(debtorId)
         && isStaffOrOwner()
         && isValidDebtor(incoming())
@@ -340,7 +340,7 @@ service cloud.firestore {
     // Audit Events (Strictly append-only; Manager/Owner read)
     match /auditEvents/{eventId} {
       allow get: if isValidId(eventId) && isAdmin();
-      allow list: if isAdmin() && existing().userId is string;
+      allow list: if isAdmin();
       allow create: if isValidId(eventId)
         && isStaffOrOwner()
         && isValidAuditEvent(incoming())
@@ -352,7 +352,7 @@ service cloud.firestore {
     // Global Settings (Staff can read currency/branch config; Manager/Owner writes)
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && isStaffOrOwner();
-      allow list: if isStaffOrOwner() && existing().updatedBy is string;
+      allow list: if isStaffOrOwner();
       allow create, update: if isValidId(settingId)
         && isAdmin()
         && isValidSettings(incoming())

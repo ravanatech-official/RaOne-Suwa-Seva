@@ -216,25 +216,25 @@ export default function ReportsPage() {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-3">
             <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-medium text-sky-200/85">
                 From
               </span>
               <input
                 type="date"
                 value={fromStr}
                 onChange={(e) => setFromStr(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100"
+                className="rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-sm text-sky-50 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30"
               />
             </label>
             <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-slate-700">
+              <span className="mb-1.5 block text-xs font-medium text-sky-200/85">
                 To
               </span>
               <input
                 type="date"
                 value={toStr}
                 onChange={(e) => setToStr(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100"
+                className="rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-sm text-sky-50 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30"
               />
             </label>
           </div>
@@ -255,26 +255,26 @@ export default function ReportsPage() {
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-5">
-          <p className="text-xs font-medium text-slate-500">Gross Revenue</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="text-xs font-medium text-sky-300/75">Gross Revenue</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-brand-200 tabular-nums">
             {formatMoney(revenue, settings.currency)}
           </p>
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium text-slate-500">Transactions</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="text-xs font-medium text-sky-300/75">Transactions</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
             {filteredSales.length}
           </p>
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium text-slate-500">Units Dispensed</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="text-xs font-medium text-sky-300/75">Units Dispensed</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
             {loadingItems ? "..." : unitsSold}
           </p>
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium text-slate-500">Discounts Granted</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="text-xs font-medium text-sky-300/75">Discounts Granted</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
             {formatMoney(totalDiscount, settings.currency)}
           </p>
         </Card>
@@ -282,12 +282,12 @@ export default function ReportsPage() {
 
       {topDrugs.length > 0 && (
         <Card className="mb-6">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
-            <h2 className="text-sm font-semibold text-slate-900">
+          <div className="flex items-center justify-between border-b border-[#11305c] px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-sky-50">
               Top Dispensed Medicines
             </h2>
             {loadingItems && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+              <span className="inline-flex items-center gap-1.5 text-xs text-sky-300/70">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 Syncing lines...
               </span>
@@ -303,10 +303,10 @@ export default function ReportsPage() {
             </thead>
             <tbody>
               {topDrugs.map((d) => (
-                <tr key={d.name} className="hover:bg-slate-50/60">
-                  <Td className="font-medium text-slate-900">{d.name}</Td>
+                <tr key={d.name} className="hover:bg-[#0b254b]/60">
+                  <Td className="font-medium text-sky-50">{d.name}</Td>
                   <Td className="font-mono text-xs tabular-nums">{d.qty}</Td>
-                  <Td className="text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                  <Td className="text-right font-mono text-xs font-semibold text-brand-200 tabular-nums">
                     {formatMoney(d.revenue, settings.currency)}
                   </Td>
                 </tr>
@@ -317,8 +317,8 @@ export default function ReportsPage() {
       )}
 
       <Card>
-        <div className="border-b border-slate-100 px-5 py-3.5">
-          <h2 className="text-sm font-semibold text-slate-900">
+        <div className="border-b border-[#11305c] px-5 py-3.5">
+          <h2 className="text-sm font-semibold text-sky-50">
             Sales Ledger ({filteredSales.length})
           </h2>
         </div>
@@ -339,26 +339,26 @@ export default function ReportsPage() {
             </thead>
             <tbody>
               {filteredSales.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50/60">
-                  <Td className="font-mono text-xs font-semibold text-slate-900">
+                <tr key={s.id} className="hover:bg-[#0b254b]/60">
+                  <Td className="font-mono text-xs font-semibold text-sky-50">
                     {s.serial}
                   </Td>
-                  <Td className="text-xs text-slate-500">
+                  <Td className="text-xs text-sky-300/70">
                     {s.createdAt.toLocaleString()}
                   </Td>
                   <Td>
                     <StatusText tone="neutral">{s.paymentMethod}</StatusText>
                   </Td>
                   <Td className="font-mono text-xs tabular-nums">{s.itemCount}</Td>
-                  <Td className="text-xs text-slate-600">{s.soldByName}</Td>
-                  <Td className="text-right font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                  <Td className="text-xs text-sky-200/80">{s.soldByName}</Td>
+                  <Td className="text-right font-mono text-xs font-semibold text-brand-200 tabular-nums">
                     {formatMoney(s.total, settings.currency)}
                   </Td>
                   <Td className="no-print text-right">
                     <button
                       type="button"
                       onClick={() => void downloadSaleReceipt(s)}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-300 hover:bg-brand-600/20"
                     >
                       <Download className="h-3.5 w-3.5" />
                       Receipt

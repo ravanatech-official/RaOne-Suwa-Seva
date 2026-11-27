@@ -1,11 +1,17 @@
 @import "tailwindcss";
 
 @theme {
-  --color-brand-50: #f0fdfa;
-  --color-brand-100: #ccfbf1;
-  --color-brand-500: #14b8a6;
-  --color-brand-600: #0d9488;
-  --color-brand-700: #0f766e;
+  --color-brand-50: #e6f4ff;
+  --color-brand-100: #bae0ff;
+  --color-brand-200: #7cc4ff;
+  --color-brand-300: #47b3ff;
+  --color-brand-400: #28a8ea;
+  --color-brand-500: #108ee9;
+  --color-brand-600: #0078d4;
+  --color-brand-700: #005a9e;
+  --color-brand-800: #004275;
+  --color-brand-900: #041c3c;
+  --color-brand-950: #020e21;
   --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-mono-jet), ui-monospace, SFMono-Regular, monospace;
 }
@@ -16,8 +22,13 @@ body {
 }
 
 body {
-  background: #f8fafc;
-  color: #0f172a;
+  background-color: #031024;
+  background-image:
+    radial-gradient(ellipse 75% 55% at 88% 12%, rgba(40, 168, 234, 0.24), rgba(0, 120, 212, 0.08) 45%, transparent 72%),
+    radial-gradient(ellipse 65% 50% at 15% 88%, rgba(0, 90, 158, 0.22), transparent 65%);
+  background-attachment: fixed;
+  color: #eef6ff;
+  color-scheme: dark;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -28,16 +39,20 @@ body {
 }
 
 ::selection {
-  background: var(--color-brand-100);
-  color: #0f172a;
+  background: var(--color-brand-600);
+  color: #ffffff;
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-brand-600);
+  outline: 2px solid var(--color-brand-400);
   outline-offset: 2px;
 }
 
 @media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
   body * {
     visibility: hidden;
   }
@@ -50,6 +65,8 @@ body {
     inset: 0;
     margin: 0;
     padding: 16px;
+    background: #ffffff !important;
+    color: #0f172a !important;
   }
   .no-print {
     display: none !important;

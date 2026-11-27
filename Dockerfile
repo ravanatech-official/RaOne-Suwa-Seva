@@ -1,13 +1,11 @@
-# syntax=docker.dev/docker/dockerfile:1
-
 FROM node:22-alpine AS base
 
 # 1. Install dependencies
 FROM base AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm ci --ignore-scripts
+COPY package.json ./
+RUN npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts
 
 # 2. Build Next.js standalone application
 FROM base AS builder
@@ -15,6 +13,9 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_PUBLIC_CURRENCY=USD
+ENV NEXT_PUBLIC_FIREBASE_PROJECT_ID=ravanatek
+ENV NEXT_PUBLIC_FIREBASE_DATABASE_ID=suwaseva-db
 RUN npm run build
 
 # 3. Minimal production runner

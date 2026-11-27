@@ -163,7 +163,7 @@ export default function DebtorsPage() {
       />
 
       <Card className="mb-6">
-        <div className="border-b border-slate-100 px-5 py-3.5 text-sm font-semibold text-slate-900">
+        <div className="border-b border-[#11305c] px-5 py-3.5 text-sm font-semibold text-sky-50">
           Active Credit Accounts
         </div>
         {active.length === 0 ? (
@@ -186,12 +186,12 @@ export default function DebtorsPage() {
                 const balance = d.amountOwed - d.deposit;
                 const overdue = d.dueDate && d.dueDate.getTime() < nowMs;
                 return (
-                  <tr key={d.id} className="hover:bg-slate-50/60">
+                  <tr key={d.id} className="hover:bg-[#0b254b]/60">
                     <Td>
-                      <p className="font-medium text-slate-900">{d.name}</p>
-                      <p className="text-xs text-slate-500">{d.phone}</p>
+                      <p className="font-medium text-sky-50">{d.name}</p>
+                      <p className="text-xs text-sky-300/70">{d.phone}</p>
                     </Td>
-                    <Td className="text-xs text-slate-600">
+                    <Td className="text-xs text-sky-200/80">
                       {d.drugName} x{d.quantity}
                     </Td>
                     <Td className="font-mono text-xs tabular-nums">
@@ -200,7 +200,7 @@ export default function DebtorsPage() {
                     <Td className="font-mono text-xs tabular-nums">
                       {formatMoney(d.deposit, settings.currency)}
                     </Td>
-                    <Td className="font-mono text-xs font-semibold text-red-700 tabular-nums">
+                    <Td className="font-mono text-xs font-semibold text-rose-300 tabular-nums">
                       {formatMoney(balance, settings.currency)}
                     </Td>
                     <Td className="text-xs tabular-nums">
@@ -237,7 +237,7 @@ export default function DebtorsPage() {
 
       {settled.length > 0 && (
         <Card>
-          <div className="border-b border-slate-100 px-5 py-3.5 text-sm font-semibold text-slate-900">
+          <div className="border-b border-[#11305c] px-5 py-3.5 text-sm font-semibold text-sky-50">
             Settled Accounts ({settled.length})
           </div>
           <Table>
@@ -252,8 +252,8 @@ export default function DebtorsPage() {
             <tbody>
               {settled.map((d) => (
                 <tr key={d.id}>
-                  <Td className="font-medium text-slate-900">{d.name}</Td>
-                  <Td className="text-xs text-slate-600">
+                  <Td className="font-medium text-sky-50">{d.name}</Td>
+                  <Td className="text-xs text-sky-200/80">
                     {d.drugName} x{d.quantity}
                   </Td>
                   <Td className="font-mono text-xs tabular-nums">
@@ -329,7 +329,7 @@ export default function DebtorsPage() {
             onChange={(e) => setDueDate(e.target.value)}
           />
           {error && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
               {error}
             </p>
           )}
@@ -356,9 +356,9 @@ export default function DebtorsPage() {
       >
         <form onSubmit={handleRepay} className="space-y-3.5">
           {repayTarget && (
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-sky-300/75">
               Remaining balance:{" "}
-              <span className="font-mono font-semibold text-slate-900">
+              <span className="font-mono font-semibold text-sky-50">
                 {formatMoney(
                   repayTarget.amountOwed - repayTarget.deposit,
                   settings.currency,
@@ -376,7 +376,7 @@ export default function DebtorsPage() {
             required
           />
           {error && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
               {error}
             </p>
           )}

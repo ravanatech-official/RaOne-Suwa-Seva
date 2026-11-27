@@ -37,26 +37,26 @@ function KpiCard({
 }) {
   const iconStyle =
     tone === "danger"
-      ? "bg-red-50 text-red-600"
+      ? "bg-rose-500/15 text-rose-300 border border-rose-400/25"
       : tone === "warning"
-        ? "bg-amber-50 text-amber-600"
-        : "bg-brand-50 text-brand-600";
+        ? "bg-amber-500/15 text-amber-300 border border-amber-400/25"
+        : "bg-brand-600/20 text-brand-300 border border-brand-400/30";
   const valueStyle =
     tone === "danger"
-      ? "text-red-700"
+      ? "text-rose-300"
       : tone === "warning"
-        ? "text-amber-700"
-        : "text-slate-900";
+        ? "text-amber-300"
+        : "text-sky-50";
 
   const content = (
-    <Card className="p-4 transition hover:border-slate-300">
+    <Card className="p-4 transition hover:border-brand-400/50 hover:bg-[#0a2245]">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-slate-500">{label}</p>
+          <p className="text-xs font-medium text-sky-300/75">{label}</p>
           <p className={`mt-1.5 truncate text-xl font-semibold tabular-nums ${valueStyle}`}>
             {value}
           </p>
-          {sub && <p className="mt-1 truncate text-xs text-slate-400">{sub}</p>}
+          {sub && <p className="mt-1 truncate text-xs text-sky-300/55">{sub}</p>}
         </div>
         <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${iconStyle}`}>
           <Icon className="h-4 w-4" />
@@ -184,7 +184,7 @@ export default function DashboardPage() {
             )}
             <Link
               href="/pos"
-              className="inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-700"
+              className="inline-flex items-center gap-2 rounded-lg border border-brand-400/30 bg-brand-600 px-4 py-2 text-sm font-medium text-white shadow-[0_6px_20px_-6px_rgba(40,168,234,0.55)] transition hover:bg-brand-500"
             >
               Open POS Terminal
               <ArrowUpRight className="h-4 w-4" />
@@ -194,7 +194,7 @@ export default function DashboardPage() {
       />
 
       {seedError && (
-        <Card className="mb-4 border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
+        <Card className="mb-4 border-rose-400/35 bg-rose-500/15 p-3.5 text-sm text-rose-200">
           {seedError}
         </Card>
       )}
@@ -267,16 +267,16 @@ export default function DashboardPage() {
         <Card className="p-5 lg:col-span-2">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-sky-50">
                 7-Day Revenue Trajectory
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-sky-300/70">
                 Daily point-of-sale gross receipts ({settings.currency})
               </p>
             </div>
             <Link
               href="/reports"
-              className="text-xs font-medium text-brand-700 hover:underline"
+              className="text-xs font-medium text-brand-300 hover:underline"
             >
               Full reports
             </Link>
@@ -292,18 +292,20 @@ export default function DashboardPage() {
                   key={day.label}
                   className="flex flex-1 flex-col items-center gap-2"
                 >
-                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  <span className="text-[11px] font-mono text-sky-300/75 tabular-nums">
                     {day.total > 0 ? formatMoney(day.total, settings.currency) : "—"}
                   </span>
                   <div className="flex h-28 w-full items-end">
                     <div
                       style={{ height: `${heightPct}%` }}
                       className={`w-full rounded-t-md transition-all ${
-                        day.total > 0 ? "bg-brand-600" : "bg-slate-100"
+                        day.total > 0
+                          ? "bg-gradient-to-t from-brand-700 via-brand-500 to-brand-300 shadow-[0_0_14px_rgba(40,168,234,0.45)]"
+                          : "bg-[#0d274d]"
                       }`}
                     />
                   </div>
-                  <span className="text-xs font-medium text-slate-600">
+                  <span className="text-xs font-medium text-sky-200/80">
                     {day.label}
                   </span>
                 </div>
@@ -314,26 +316,26 @@ export default function DashboardPage() {
 
         <Card className="p-5">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-sky-50">
               Clinical &amp; Stock Watch
             </h2>
-            <Boxes className="h-4 w-4 text-slate-400" />
+            <Boxes className="h-4 w-4 text-brand-400" />
           </div>
           <div className="space-y-3 text-sm">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <span className="text-slate-600">Out of stock items</span>
+            <div className="flex items-center justify-between border-b border-[#11305c] pb-2.5">
+              <span className="text-sky-200/80">Out of stock items</span>
               <StatusText tone={metrics.outOfStock > 0 ? "danger" : "success"}>
                 {metrics.outOfStock > 0 ? `${metrics.outOfStock} critical` : "Healthy"}
               </StatusText>
             </div>
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <span className="text-slate-600">Low stock threshold</span>
+            <div className="flex items-center justify-between border-b border-[#11305c] pb-2.5">
+              <span className="text-sky-200/80">Low stock threshold</span>
               <StatusText tone={metrics.lowStock > 0 ? "warning" : "success"}>
                 {metrics.lowStock > 0 ? `${metrics.lowStock} reorder` : "Healthy"}
               </StatusText>
             </div>
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <span className="text-slate-600">Expiring batches</span>
+            <div className="flex items-center justify-between border-b border-[#11305c] pb-2.5">
+              <span className="text-sky-200/80">Expiring batches</span>
               <StatusText tone={metrics.expiringSoonBatches > 0 ? "warning" : "success"}>
                 {metrics.expiringSoonBatches > 0
                   ? `${metrics.expiringSoonBatches} batches`
@@ -341,7 +343,7 @@ export default function DashboardPage() {
               </StatusText>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-600">Expired shelf stock</span>
+              <span className="text-sky-200/80">Expired shelf stock</span>
               <StatusText tone={metrics.expiredDrugs > 0 ? "danger" : "success"}>
                 {metrics.expiredDrugs > 0
                   ? `${metrics.expiredDrugs} blocked`
@@ -354,40 +356,40 @@ export default function DashboardPage() {
 
       {/* Recent Sales */}
       <Card className="mt-6">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
-          <h2 className="text-base font-semibold text-slate-900">Recent Sales</h2>
+        <div className="flex items-center justify-between border-b border-[#11305c] px-5 py-3.5">
+          <h2 className="text-base font-semibold text-sky-50">Recent Sales</h2>
           <Link
             href="/reports"
-            className="text-xs font-medium text-brand-700 hover:underline"
+            className="text-xs font-medium text-brand-300 hover:underline"
           >
             View all transactions
           </Link>
         </div>
         {sales.length === 0 ? (
-          <div className="px-5 py-10 text-center text-sm text-slate-400">
+          <div className="px-5 py-10 text-center text-sm text-sky-300/60">
             No sales recorded in suwaseva-db yet. Open the Point of Sale terminal to
             process the first transaction.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#11305c]">
             {sales.slice(0, 6).map((s) => (
               <div
                 key={s.id}
                 className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm"
               >
                 <div className="min-w-0">
-                  <span className="font-mono text-xs font-semibold text-slate-900">
+                  <span className="font-mono text-xs font-semibold text-sky-50">
                     {s.serial}
                   </span>
-                  <span className="ml-2 text-xs text-slate-500">
+                  <span className="ml-2 text-xs text-sky-300/70">
                     {s.itemCount} item(s) · {s.paymentMethod} · {s.soldByName}
                   </span>
                 </div>
                 <div className="flex items-center gap-4">
-                  <span className="text-xs text-slate-400 tabular-nums">
+                  <span className="text-xs text-sky-300/60 tabular-nums">
                     {s.createdAt.toLocaleString()}
                   </span>
-                  <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                  <span className="font-mono text-sm font-semibold text-brand-300 tabular-nums">
                     {formatMoney(s.total, settings.currency)}
                   </span>
                 </div>

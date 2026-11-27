@@ -129,13 +129,13 @@ function SettingsForm({
       </div>
 
       {error && (
-        <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+        <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
           {error}
         </p>
       )}
       {savedNotice && (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
+        <div className="flex items-center gap-2 rounded-lg border border-brand-400/35 bg-brand-600/20 px-3 py-2 text-xs font-medium text-brand-100">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-300" />
           Global pharmacy configuration synced to {FIREBASE_DATABASE_ID}.
         </div>
       )}
@@ -185,37 +185,37 @@ function SettingsView() {
         </Card>
 
         <Card className="h-fit space-y-4 p-5">
-          <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-            <Database className="h-5 w-5 text-brand-600" />
+          <div className="flex items-center gap-2.5 border-b border-[#11305c] pb-3">
+            <Database className="h-5 w-5 text-brand-400" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="text-sm font-semibold text-sky-50">
                 Cloud Infrastructure
               </h2>
-              <p className="text-xs text-slate-500">Zero-Cost Cloud Run + Firestore</p>
+              <p className="text-xs text-sky-300/70">Zero-Cost Cloud Run + Firestore</p>
             </div>
           </div>
 
           <dl className="space-y-2.5 text-xs">
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Firebase Project</dt>
-              <dd className="font-mono font-medium text-slate-900">
+              <dt className="text-sky-300/70">Firebase Project</dt>
+              <dd className="font-mono font-medium text-sky-50">
                 {FIREBASE_PROJECT_ID}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Firestore Database</dt>
-              <dd className="font-mono font-medium text-slate-900">
+              <dt className="text-sky-300/70">Firestore Database</dt>
+              <dd className="font-mono font-medium text-sky-50">
                 {FIREBASE_DATABASE_ID}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Hosting Target</dt>
-              <dd className="font-mono font-medium text-slate-900">
+              <dt className="text-sky-300/70">Hosting Target</dt>
+              <dd className="font-mono font-medium text-sky-50">
                 raone-suwa-seva.web.app
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 pt-1">
-              <dt className="text-slate-500">Live Status</dt>
+              <dt className="text-sky-300/70">Live Status</dt>
               <dd>
                 <StatusText
                   tone={
@@ -233,7 +233,7 @@ function SettingsView() {
           </dl>
 
           {connectionDetail && (
-            <p className="rounded-lg bg-slate-50 p-2.5 font-mono text-[11px] text-slate-600 break-words">
+            <p className="rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 font-mono text-[11px] text-sky-200/80 break-words">
               {connectionDetail}
             </p>
           )}

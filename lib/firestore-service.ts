@@ -786,11 +786,12 @@ export async function seedStarterPharmacyCatalog(actor: {
 }): Promise<void> {
   const path = "drugs/seed";
   try {
-    const batch = writeBatch(db);
+    const parentBatch = writeBatch(db);
+    const stockBatch = writeBatch(db);
     const sup1 = newId("sup");
     const sup2 = newId("sup");
 
-    batch.set(doc(db, "suppliers", sup1), {
+    parentBatch.set(doc(db, "suppliers", sup1), {
       name: "MedCore Global Pharma Distributors",
       phone: "+1-415-555-0182",
       email: "orders@medcoreglobal.example",
@@ -799,7 +800,7 @@ export async function seedStarterPharmacyCatalog(actor: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, "suppliers", sup2), {
+    parentBatch.set(doc(db, "suppliers", sup2), {
       name: "Ceylon LifeSciences Logistics",
       phone: "+94-11-255-0140",
       email: "supply@ceylonlifesciences.example",
@@ -821,7 +822,7 @@ export async function seedStarterPharmacyCatalog(actor: {
 
     for (const item of starterDrugs) {
       const drugId = newId("drug");
-      batch.set(doc(db, "drugs", drugId), {
+      parentBatch.set(doc(db, "drugs", drugId), {
         name: item.name,
         genericName: item.genericName,
         category: item.category,
@@ -836,7 +837,7 @@ export async function seedStarterPharmacyCatalog(actor: {
       });
       if (item.qty > 0) {
         const stockId = newId("stk");
-        batch.set(doc(db, "stocks", stockId), {
+        stockBatch.set(doc(db, "stocks", stockId), {
           drugId,
           drugName: item.name,
           supplierId: item.sup,
@@ -860,7 +861,8 @@ export async function seedStarterPharmacyCatalog(actor: {
       }
     }
 
-    await batch.commit();
+    await parentBatch.commit();
+    await stockBatch.commit();
     await appendAuditEvent(
       actor,
       "SYSTEM_SEED",

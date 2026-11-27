@@ -132,12 +132,12 @@ function SuppliersView() {
 
       <Card className="mb-4 p-4">
         <div className="relative max-w-sm">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-400/60" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search suppliers by name, phone, or city..."
-            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100"
+            className="w-full rounded-lg border border-[#1a4885] bg-[#04142b] py-2 pl-9 pr-3 text-sm text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30"
           />
         </div>
       </Card>
@@ -160,13 +160,13 @@ function SuppliersView() {
               {filtered.map((s) => {
                 const count = batchCounts.get(s.id) ?? 0;
                 return (
-                  <tr key={s.id} className="hover:bg-slate-50/60">
-                    <Td className="font-medium text-slate-900">{s.name}</Td>
-                    <Td className="text-xs text-slate-600">
+                  <tr key={s.id} className="hover:bg-[#0b254b]/60">
+                    <Td className="font-medium text-sky-50">{s.name}</Td>
+                    <Td className="text-xs text-sky-200/80">
                       <div>{s.phone}</div>
-                      {s.email && <div className="text-slate-400">{s.email}</div>}
+                      {s.email && <div className="text-sky-300/60">{s.email}</div>}
                     </Td>
-                    <Td className="text-xs text-slate-600">
+                    <Td className="text-xs text-sky-200/80">
                       {s.location || s.address || "—"}
                     </Td>
                     <Td className="font-mono text-xs tabular-nums">{count}</Td>
@@ -175,7 +175,7 @@ function SuppliersView() {
                         <button
                           type="button"
                           onClick={() => openEdit(s)}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-300 hover:bg-brand-600/20"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                           Edit
@@ -184,7 +184,7 @@ function SuppliersView() {
                           <button
                             type="button"
                             onClick={() => setDeleteTarget(s)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/15"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             Delete
@@ -242,7 +242,7 @@ function SuppliersView() {
             maxLength={FIELD_LIMITS.addressMax}
           />
           {error && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
               {error}
             </p>
           )}

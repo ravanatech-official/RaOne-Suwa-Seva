@@ -54,6 +54,8 @@ interface PharmacyContextValue {
   isManager: boolean;
   connectionStatus: ConnectionCheckStatus | "checking";
   connectionDetail?: string;
+  listenerError: string | null;
+  clearListenerError: () => void;
   refreshConnection: () => Promise<void>;
   settings: PharmacySettings;
   drugs: DrugRecord[];
@@ -92,6 +94,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     ConnectionCheckStatus | "checking"
   >("checking");
   const [connectionDetail, setConnectionDetail] = useState<string | undefined>();
+  const [listenerError, setListenerError] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<PharmacySettings>(DEFAULT_SETTINGS);
   const [drugs, setDrugs] = useState<DrugRecord[]>([]);
@@ -101,6 +104,22 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [debtors, setDebtors] = useState<DebtorRecord[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([]);
   const [staff, setStaff] = useState<UserProfile[]>([]);
+
+  function clearListenerError() {
+    setListenerError(null);
+  }
+
+  function reportSnapshotError(
+    error: unknown,
+    operationType: OperationType,
+    path: string,
+  ) {
+    try {
+      handleFirestoreError(error, operationType, path);
+    } catch (err) {
+      setListenerError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   async function refreshConnection() {
     setConnectionStatus("checking");
@@ -193,7 +212,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             });
           }
         },
-        (error) => handleFirestoreError(error, OperationType.GET, `users/${user.uid}`),
+        (error) => reportSnapshotError(error, OperationType.GET, `users/${user.uid}`),
       ),
     );
 
@@ -213,7 +232,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             });
           }
         },
-        (error) => handleFirestoreError(error, OperationType.GET, "settings/pharmacy"),
+        (error) => reportSnapshotError(error, OperationType.GET, "settings/pharmacy"),
       ),
     );
 
@@ -241,7 +260,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             }),
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, "drugs"),
+        (error) => reportSnapshotError(error, OperationType.LIST, "drugs"),
       ),
     );
 
@@ -272,7 +291,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             }),
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, "stocks"),
+        (error) => reportSnapshotError(error, OperationType.LIST, "stocks"),
       ),
     );
 
@@ -297,7 +316,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             }),
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, "suppliers"),
+        (error) => reportSnapshotError(error, OperationType.LIST, "suppliers"),
       ),
     );
 
@@ -325,7 +344,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             }),
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, "sales"),
+        (error) => reportSnapshotError(error, OperationType.LIST, "sales"),
       ),
     );
 
@@ -354,7 +373,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             }),
           );
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, "debtors"),
+        (error) => reportSnapshotError(error, OperationType.LIST, "debtors"),
       ),
     );
 
@@ -377,7 +396,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               }),
             );
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, "auditEvents"),
+          (error) => reportSnapshotError(error, OperationType.LIST, "auditEvents"),
         ),
       );
 
@@ -403,7 +422,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               }),
             );
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, "users"),
+          (error) => reportSnapshotError(error, OperationType.LIST, "users"),
         ),
       );
     }
@@ -458,6 +477,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     isManager,
     connectionStatus,
     connectionDetail,
+    listenerError,
+    clearListenerError,
     refreshConnection,
     settings,
     drugs,

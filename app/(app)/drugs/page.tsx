@@ -185,18 +185,18 @@ export default function DrugsPage() {
       <Card className="mb-4 p-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-400/60" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter by brand, generic name, or barcode..."
-              className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100"
+              className="w-full rounded-lg border border-[#1a4885] bg-[#04142b] py-2 pl-9 pr-3 text-sm text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30"
             />
           </div>
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+            className="rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-sm text-sky-100 outline-none focus:border-brand-400"
           >
             <option value="ALL">All Categories</option>
             {DRUG_CATEGORIES.map((c) => (
@@ -205,7 +205,7 @@ export default function DrugsPage() {
               </option>
             ))}
           </select>
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+          <div className="flex items-center gap-1 rounded-lg border border-[#14396b] bg-[#04142b] p-1">
             {(
               [
                 ["ALL", "All"],
@@ -220,8 +220,8 @@ export default function DrugsPage() {
                 onClick={() => setStatusFilter(k)}
                 className={`rounded-md px-3 py-1 text-xs font-medium transition ${
                   statusFilter === k
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-brand-600 text-white shadow-xs"
+                    : "text-sky-200/75 hover:text-white"
                 }`}
               >
                 {label}
@@ -258,30 +258,30 @@ export default function DrugsPage() {
               {filtered.map((d) => {
                 const reorder = d.reorderLevel || settings.lowStockThreshold;
                 return (
-                  <tr key={d.id} className="hover:bg-slate-50/60">
+                  <tr key={d.id} className="hover:bg-[#0b254b]/60">
                     <Td>
-                      <p className="font-medium text-slate-900">{d.name}</p>
-                      <p className="text-xs text-slate-500">
+                      <p className="font-medium text-sky-50">{d.name}</p>
+                      <p className="text-xs text-sky-300/70">
                         {[d.genericName, d.barcode].filter(Boolean).join(" · ") || "—"}
                       </p>
                     </Td>
-                    <Td className="text-slate-600">
+                    <Td className="text-sky-200/80">
                       <span className="text-xs">
                         {d.category || "General"} · {d.form}
                       </span>
                     </Td>
-                    <Td className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                    <Td className="font-mono text-xs font-semibold text-brand-200 tabular-nums">
                       {formatMoney(d.price, settings.currency)}
                     </Td>
-                    <Td className="font-mono text-xs tabular-nums">
+                    <Td className="font-mono text-xs text-sky-100 tabular-nums">
                       {d.available} {d.unit}
                       {d.expiredQty > 0 && (
-                        <span className="ml-2 text-red-600">
+                        <span className="ml-2 text-rose-300">
                           ({d.expiredQty} expired)
                         </span>
                       )}
                       {d.quarantinedQty > 0 && (
-                        <span className="ml-2 text-amber-700">
+                        <span className="ml-2 text-amber-300">
                           ({d.quarantinedQty} quarantined)
                         </span>
                       )}
@@ -295,7 +295,7 @@ export default function DrugsPage() {
                         <StatusText tone="success">In stock</StatusText>
                       )}
                     </Td>
-                    <Td className="text-xs text-slate-500 tabular-nums">
+                    <Td className="text-xs text-sky-300/70 tabular-nums">
                       {d.nearestExpiry
                         ? d.nearestExpiry.toLocaleDateString()
                         : "—"}
@@ -306,7 +306,7 @@ export default function DrugsPage() {
                           <button
                             type="button"
                             onClick={() => openEdit(d)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-300 hover:bg-brand-600/20"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             Edit
@@ -315,7 +315,7 @@ export default function DrugsPage() {
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(d)}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/15"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                               Delete
@@ -415,7 +415,7 @@ export default function DrugsPage() {
             />
           </div>
           {error && (
-            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
               {error}
             </p>
           )}

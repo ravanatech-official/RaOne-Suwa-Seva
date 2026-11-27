@@ -3,8 +3,8 @@
 .next
 node_modules
 e2e
-prisma/*.db
-prisma/*.db-journal
+prisma
+playwright.config.ts
 playwright-report
 test-results
 .env

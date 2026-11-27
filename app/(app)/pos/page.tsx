@@ -321,7 +321,7 @@ export default function PosPage() {
                   variant="secondary"
                   onClick={() => resumeParkedCart(p.id)}
                 >
-                  <PlayCircle className="h-4 w-4 text-brand-600" />
+                  <PlayCircle className="h-4 w-4 text-brand-400" />
                   Resume {p.label} ({p.lines.length})
                 </Button>
               ))}
@@ -334,14 +334,14 @@ export default function PosPage() {
         {/* Left: Search, picker, cart */}
         <div className="space-y-4">
           <Card className="p-4">
-            <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+            <div className="mb-3 grid grid-cols-2 gap-1 rounded-lg border border-[#14396b] bg-[#04142b] p-1">
               <button
                 type="button"
                 onClick={() => setMode("qty")}
                 className={`rounded-md py-1.5 text-xs font-medium transition ${
                   mode === "qty"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-brand-600 text-white shadow-xs"
+                    : "text-sky-200/75 hover:text-white"
                 }`}
               >
                 Dispense by Quantity
@@ -351,8 +351,8 @@ export default function PosPage() {
                 onClick={() => setMode("cash")}
                 className={`rounded-md py-1.5 text-xs font-medium transition ${
                   mode === "cash"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-brand-600 text-white shadow-xs"
+                    : "text-sky-200/75 hover:text-white"
                 }`}
               >
                 Dispense by Cash Amount
@@ -360,21 +360,21 @@ export default function PosPage() {
             </div>
 
             <div className="relative mb-3">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-400/60" />
               <input
                 ref={searchRef}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleSearchEnter}
                 placeholder="Search brand, generic name, or scan barcode (Enter)..."
-                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 outline-none focus:border-brand-600 focus:ring-2 focus:ring-brand-100"
+                className="w-full rounded-lg border border-[#1a4885] bg-[#04142b] py-2 pl-9 pr-9 text-sm text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30"
               />
-              <Barcode className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Barcode className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-400/60" />
             </div>
 
-            <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+            <div className="max-h-60 overflow-y-auto rounded-lg border border-[#14396b] bg-[#04142b]/80 divide-y divide-[#102d56]">
               {filtered.length === 0 ? (
-                <p className="p-6 text-center text-sm text-slate-400">
+                <p className="p-6 text-center text-sm text-sky-300/60">
                   No sellable medicines match your search.
                 </p>
               ) : (
@@ -383,18 +383,18 @@ export default function PosPage() {
                     key={d.id}
                     type="button"
                     onClick={() => setSelected(d)}
-                    className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition hover:bg-slate-50 ${
-                      selected?.id === d.id ? "bg-brand-50" : ""
+                    className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition hover:bg-[#0b254b] ${
+                      selected?.id === d.id ? "bg-brand-600/25 ring-1 ring-inset ring-brand-400/40" : ""
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="truncate font-medium text-slate-900">{d.name}</p>
-                      <p className="truncate text-xs text-slate-500">
+                      <p className="truncate font-medium text-sky-50">{d.name}</p>
+                      <p className="truncate text-xs text-sky-300/70">
                         {[d.genericName, d.form, d.barcode].filter(Boolean).join(" · ")}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-3">
-                      <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                      <span className="font-mono text-xs font-semibold text-brand-200 tabular-nums">
                         {formatMoney(d.price, settings.currency)}
                       </span>
                       <StatusText
@@ -411,7 +411,7 @@ export default function PosPage() {
             </div>
 
             {selected && (
-              <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3">
+              <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-[#14396b] pt-3">
                 <div className="min-w-[200px] flex-1">
                   <Input
                     label={
@@ -438,8 +438,8 @@ export default function PosPage() {
           <Card className="p-4">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <ShoppingCart className="h-4 w-4 text-slate-500" />
-                <h2 className="text-sm font-semibold text-slate-900">
+                <ShoppingCart className="h-4 w-4 text-brand-400" />
+                <h2 className="text-sm font-semibold text-sky-50">
                   Active Cart ({cart.length})
                 </h2>
               </div>
@@ -457,32 +457,32 @@ export default function PosPage() {
             </div>
 
             {cart.length === 0 ? (
-              <p className="py-8 text-center text-sm text-slate-400">
+              <p className="py-8 text-center text-sm text-sky-300/60">
                 Select a medicine above or scan a barcode to start billing.
               </p>
             ) : (
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-slate-100 text-left text-xs text-slate-500">
+                  <tr className="border-b border-[#14396b] text-left text-xs text-sky-300/75">
                     <th className="pb-2 font-medium">Item</th>
                     <th className="pb-2 font-medium">Qty</th>
                     <th className="pb-2 text-right font-medium">Subtotal</th>
                     <th className="pb-2"></th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[#11305c]">
                   {cart.map((l) => (
                     <tr key={l.drugId}>
                       <td className="py-2.5">
-                        <p className="font-medium text-slate-900">{l.name}</p>
-                        <p className="font-mono text-xs text-slate-500 tabular-nums">
+                        <p className="font-medium text-sky-50">{l.name}</p>
+                        <p className="font-mono text-xs text-sky-300/70 tabular-nums">
                           {formatMoney(l.price, settings.currency)} / {l.unit}
                         </p>
                       </td>
-                      <td className="py-2.5 font-mono text-xs tabular-nums">
+                      <td className="py-2.5 font-mono text-xs text-sky-100 tabular-nums">
                         {l.qty} {l.unit}
                       </td>
-                      <td className="py-2.5 text-right font-mono font-medium text-slate-900 tabular-nums">
+                      <td className="py-2.5 text-right font-mono font-medium text-brand-200 tabular-nums">
                         {formatMoney(l.price * l.qty, settings.currency)}
                       </td>
                       <td className="py-2.5 text-right">
@@ -494,7 +494,7 @@ export default function PosPage() {
                             )
                           }
                           aria-label={`Remove ${l.name}`}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          className="rounded p-1 text-sky-300/60 hover:bg-rose-500/15 hover:text-rose-300"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -510,9 +510,9 @@ export default function PosPage() {
         {/* Right: Payment & Checkout */}
         <div>
           <Card className="sticky top-6 space-y-4 p-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <span className="text-sm font-medium text-slate-500">Total Bill</span>
-              <span className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
+            <div className="flex items-center justify-between border-b border-[#14396b] pb-3">
+              <span className="text-sm font-medium text-sky-200/80">Total Bill</span>
+              <span className="font-mono text-xl font-semibold text-sky-50 tabular-nums">
                 {formatMoney(total, settings.currency)}
               </span>
             </div>
@@ -554,13 +554,13 @@ export default function PosPage() {
               />
             </div>
 
-            <div className="flex items-center justify-between border-t border-slate-100 pt-3">
-              <span className="text-sm text-slate-500">
+            <div className="flex items-center justify-between border-t border-[#14396b] pt-3">
+              <span className="text-sm text-sky-200/80">
                 {balance >= 0 ? "Change due" : "Balance due"}
               </span>
               <span
                 className={`font-mono text-base font-semibold tabular-nums ${
-                  balance >= 0 ? "text-emerald-700" : "text-red-700"
+                  balance >= 0 ? "text-brand-300" : "text-rose-300"
                 }`}
               >
                 {formatMoney(Math.abs(balance), settings.currency)}
@@ -568,13 +568,13 @@ export default function PosPage() {
             </div>
 
             {balance < 0 && cart.length > 0 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2.5">
-                <label className="flex items-center gap-2 text-xs font-medium text-amber-900">
+              <div className="rounded-lg border border-amber-400/35 bg-amber-500/15 p-3 space-y-2.5">
+                <label className="flex items-center gap-2 text-xs font-medium text-amber-200">
                   <input
                     type="checkbox"
                     checked={recordDebtor}
                     onChange={(e) => setRecordDebtor(e.target.checked)}
-                    className="rounded border-amber-400"
+                    className="rounded border-amber-400/60"
                   />
                   Record unpaid balance in Debtors ledger
                 </label>
@@ -592,7 +592,7 @@ export default function PosPage() {
             )}
 
             {(error || amountError) && (
-              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
                 {error || amountError}
               </p>
             )}
@@ -635,7 +635,7 @@ export default function PosPage() {
       >
         {receipt && (
           <div>
-            <div className="print-area rounded-lg border border-slate-200 bg-slate-50 px-5 py-4 font-mono text-xs text-slate-800">
+            <div className="print-area rounded-lg border border-slate-200 bg-white px-5 py-4 font-mono text-xs text-slate-800">
               <div className="mb-3 text-center">
                 <p className="text-sm font-bold text-slate-900">
                   {settings.appName.toUpperCase()}

@@ -15,7 +15,7 @@ export function Card({
   return (
     <div
       className={clsx(
-        "rounded-xl border border-slate-200 bg-white",
+        "rounded-xl border border-[#163d73] bg-[#071a36]/90 shadow-[0_12px_32px_-16px_rgba(0,120,212,0.35)] backdrop-blur-sm",
         className,
       )}
     >
@@ -36,10 +36,10 @@ export function PageHeader({
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+        <h1 className="text-2xl font-semibold tracking-tight text-sky-50">
           {title}
         </h1>
-        {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
+        {subtitle && <p className="mt-1 text-sm text-sky-200/75">{subtitle}</p>}
       </div>
       {action && <div className="flex items-center gap-2">{action}</div>}
     </div>
@@ -48,11 +48,13 @@ export function PageHeader({
 
 const buttonStyles = {
   primary:
-    "bg-brand-600 text-white hover:bg-brand-700 border border-transparent",
+    "bg-brand-600 text-white hover:bg-brand-500 border border-brand-400/30 shadow-[0_6px_20px_-6px_rgba(40,168,234,0.55)]",
   secondary:
-    "bg-white text-slate-700 border border-slate-300 hover:bg-slate-50",
-  danger: "bg-red-600 text-white hover:bg-red-700 border border-transparent",
-  ghost: "text-slate-600 hover:bg-slate-100 border border-transparent",
+    "bg-[#0b254b] text-sky-100 border border-[#1e4f91] hover:bg-[#113161] hover:border-brand-400/50",
+  danger:
+    "bg-rose-600 text-white hover:bg-rose-500 border border-rose-400/30",
+  ghost:
+    "text-sky-200/80 hover:bg-[#0d2a54] hover:text-white border border-transparent",
 };
 
 export function Button({
@@ -101,13 +103,13 @@ export function Input({
   return (
     <label className="block">
       {label && (
-        <span className="mb-1.5 block text-xs font-medium text-slate-700">
+        <span className="mb-1.5 block text-xs font-medium text-sky-200/85">
           {label}
         </span>
       )}
       <input
         className={clsx(
-          "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-brand-600 focus:ring-2 focus:ring-brand-100",
+          "w-full rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-sm text-sky-50 placeholder:text-sky-400/50 outline-none transition focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30",
           className,
         )}
         {...props}
@@ -125,13 +127,13 @@ export function Select({
   return (
     <label className="block">
       {label && (
-        <span className="mb-1.5 block text-xs font-medium text-slate-700">
+        <span className="mb-1.5 block text-xs font-medium text-sky-200/85">
           {label}
         </span>
       )}
       <select
         className={clsx(
-          "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-brand-600 focus:ring-2 focus:ring-brand-100",
+          "w-full rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-sm text-sky-50 outline-none transition focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30",
           className,
         )}
         {...props}
@@ -150,10 +152,10 @@ export function StatusText({
   children: React.ReactNode;
 }) {
   const styles = {
-    neutral: "text-slate-600",
-    success: "text-emerald-700",
-    warning: "text-amber-700",
-    danger: "text-red-700",
+    neutral: "text-sky-200/80",
+    success: "text-brand-300",
+    warning: "text-amber-300",
+    danger: "text-rose-300",
   };
   const Icon =
     tone === "success"
@@ -195,7 +197,7 @@ export function Th({
   return (
     <th
       className={clsx(
-        "border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-slate-500",
+        "border-b border-[#163d73] bg-[#05152c] px-4 py-2.5 text-xs font-semibold text-sky-300/80",
         className,
       )}
     >
@@ -214,7 +216,7 @@ export function Td({
   return (
     <td
       className={clsx(
-        "border-b border-slate-100 px-4 py-3 text-slate-700",
+        "border-b border-[#11305c] px-4 py-3 text-sky-100",
         className,
       )}
     >
@@ -232,7 +234,7 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
-      <p className="text-sm text-slate-500">{message}</p>
+      <p className="text-sm text-sky-200/70">{message}</p>
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -270,21 +272,21 @@ export function DialogModal({
       onClick={(e) => {
         if (e.target === backdropRef.current) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#010814]/75 p-4 backdrop-blur-xs"
     >
       <div
         className={clsx(
-          "w-full rounded-xl border border-slate-200 bg-white",
+          "w-full rounded-xl border border-[#1a4885] bg-[#071a36] shadow-[0_24px_60px_-15px_rgba(0,120,212,0.5)]",
           maxWidth,
         )}
       >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <h3 className="text-base font-semibold text-slate-900">{title}</h3>
+        <div className="flex items-center justify-between border-b border-[#14396b] px-5 py-4">
+          <h3 className="text-base font-semibold text-sky-50">{title}</h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-lg p-1 text-sky-300/70 transition hover:bg-[#0d2a54] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -314,7 +316,7 @@ export function ConfirmDialog({
 }) {
   return (
     <DialogModal open={open} onClose={onCancel} title={title} maxWidth="max-w-sm">
-      <p className="text-sm leading-relaxed text-slate-600">{description}</p>
+      <p className="text-sm leading-relaxed text-sky-100/80">{description}</p>
       <div className="mt-5 flex justify-end gap-2">
         <Button type="button" variant="secondary" onClick={onCancel} disabled={pending}>
           Cancel

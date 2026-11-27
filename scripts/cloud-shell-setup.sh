@@ -94,7 +94,7 @@ gcloud run deploy "${SERVICE_NAME}" \
 
 echo "=== [6/7] Deploying Firestore Security Rules, Indexes & Firebase Hosting ==="
 npx --yes firebase-tools@latest deploy \
-  --only firestore,hosting:"${HOSTING_SITE}" \
+  --only firestore,hosting \
   --project="${PROJECT_ID}"
 
 echo "=== [7/7] Granting CI/CD permissions to ${DEPLOYER_SA} (if SA exists) ==="
@@ -104,11 +104,15 @@ if gcloud iam service-accounts describe "${DEPLOYER_SA}" --project="${PROJECT_ID
     "roles/iam.serviceAccountUser" \
     "roles/artifactregistry.writer" \
     "roles/cloudbuild.builds.editor" \
+    "roles/storage.admin" \
     "roles/datastore.owner" \
-    "roles/firebasehosting.admin"; do
+    "roles/firebaserules.admin" \
+    "roles/firebasehosting.admin" \
+    "roles/serviceusage.serviceUsageConsumer"; do
     gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
       --member="serviceAccount:${DEPLOYER_SA}" \
       --role="${ROLE}" \
+      --condition=None \
       --quiet >/dev/null
   done
   echo "Verified IAM roles on ${DEPLOYER_SA}."

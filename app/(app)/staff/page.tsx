@@ -97,17 +97,17 @@ function StaffView() {
         subtitle="Role-based access governance backed by Firestore security rules"
       />
 
-      <Card className="mb-6 border-brand-200 bg-brand-50/40 p-4">
+      <Card className="mb-6 border-brand-400/35 bg-brand-600/15 p-4">
         <div className="flex items-start gap-3">
-          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-700" />
-          <div className="text-xs leading-relaxed text-slate-700">
-            <p className="font-semibold text-slate-900">
+          <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-brand-300" />
+          <div className="text-xs leading-relaxed text-sky-100/85">
+            <p className="font-semibold text-sky-50">
               Zero-Trust Staff Onboarding
             </p>
             <p className="mt-0.5">
-              Ask new pharmacists to sign in once at <span className="font-mono">/login</span> using
+              Ask new pharmacists to sign in once at <span className="font-mono text-brand-300">/login</span> using
               Google SSO or a verified Email &amp; Password. Their profile appears here
-              automatically as <span className="font-medium">Pending</span> until a Manager
+              automatically as <span className="font-medium text-white">Pending</span> until a Manager
               assigns their Staff No. (PFNO), role, and activates their access.
             </p>
           </div>
@@ -132,17 +132,17 @@ function StaffView() {
               {staff.map((u) => {
                 const isSelf = u.uid === user?.uid;
                 return (
-                  <tr key={u.uid} className="hover:bg-slate-50/60">
+                  <tr key={u.uid} className="hover:bg-[#0b254b]/60">
                     <Td>
-                      <p className="font-medium text-slate-900">
+                      <p className="font-medium text-sky-50">
                         {u.firstName} {u.lastName}
                         {isSelf && (
-                          <span className="ml-2 font-mono text-[11px] text-brand-600">
+                          <span className="ml-2 font-mono text-[11px] text-brand-300">
                             (you)
                           </span>
                         )}
                       </p>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-sky-300/70">
                         {u.email}
                         {u.phone ? ` · ${u.phone}` : ""}
                       </p>
@@ -163,7 +163,7 @@ function StaffView() {
                         <button
                           type="button"
                           onClick={() => openEdit(u)}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand-300 hover:bg-brand-600/20"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                           Edit
@@ -175,8 +175,8 @@ function StaffView() {
                             onClick={() => void quickToggleActive(u)}
                             className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
                               u.active
-                                ? "text-amber-700 hover:bg-amber-50"
-                                : "text-emerald-700 hover:bg-emerald-50"
+                                ? "text-amber-300 hover:bg-amber-500/15"
+                                : "text-brand-300 hover:bg-brand-600/20"
                             }`}
                           >
                             {u.active ? (
@@ -252,19 +252,19 @@ function StaffView() {
               maxLength={FIELD_LIMITS.phoneMax}
             />
 
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <label className="flex items-center gap-2 text-xs font-medium text-sky-200/85">
               <input
                 type="checkbox"
                 checked={active}
                 disabled={editing.uid === user?.uid}
                 onChange={(e) => setActive(e.target.checked)}
-                className="rounded border-slate-300"
+                className="rounded border-[#1a4885]"
               />
               Account active (permits clinical &amp; POS access)
             </label>
 
             {error && (
-              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
                 {error}
               </p>
             )}
