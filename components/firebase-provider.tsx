@@ -32,24 +32,60 @@ import {
   computeDrugsWithLiveStock,
   ensureUserProfile,
   isBootstrapEmail,
+  saveDrug as fsSaveDrug,
+  removeDrug as fsRemoveDrug,
+  saveSupplier as fsSaveSupplier,
+  removeSupplier as fsRemoveSupplier,
+  receiveStockBatch as fsReceiveStockBatch,
+  toggleStockQuarantine as fsToggleStockQuarantine,
+  removeStockBatch as fsRemoveStockBatch,
+  completePosSale as fsCompletePosSale,
+  fetchSaleItems as fsFetchSaleItems,
+  createCreditDebtor as fsCreateCreditDebtor,
+  recordDebtorRepayment as fsRecordDebtorRepayment,
+  updateStaffMember as fsUpdateStaffMember,
+  savePharmacySettings as fsSavePharmacySettings,
+  seedStarterPharmacyCatalog as fsSeedStarterPharmacyCatalog,
 } from "@/lib/firestore-service";
+import {
+  createInitialDemoState,
+  DEMO_ACTOR,
+  DEMO_PROFILE,
+  demoCompletePosSale,
+  demoCreateCreditDebtor,
+  demoReceiveStockBatch,
+  demoRecordDebtorRepayment,
+  demoRemoveDrug,
+  demoRemoveStockBatch,
+  demoRemoveSupplier,
+  demoSaveDrug,
+  demoSavePharmacySettings,
+  demoSaveSupplier,
+  demoToggleStockQuarantine,
+  demoUpdateStaffMember,
+  type DemoSandboxState,
+} from "@/lib/demo-sandbox";
 import {
   AuditEventRecord,
   DebtorRecord,
   DEFAULT_SETTINGS,
   DrugRecord,
   DrugWithLiveStock,
+  PaymentMethod,
   PharmacySettings,
+  SaleItemRecord,
   SaleRecord,
   StockBatchRecord,
   SupplierRecord,
   UserProfile,
+  UserRole,
 } from "@/lib/pharmacy-types";
 
 interface PharmacyContextValue {
   user: User | null;
   profile: UserProfile | null;
   authReady: boolean;
+  isDemo: boolean;
   isAuthorized: boolean;
   isManager: boolean;
   connectionStatus: ConnectionCheckStatus | "checking";
@@ -57,6 +93,8 @@ interface PharmacyContextValue {
   listenerError: string | null;
   clearListenerError: () => void;
   refreshConnection: () => Promise<void>;
+  enterDemoMode: () => void;
+  resetDemoData: () => void;
   settings: PharmacySettings;
   drugs: DrugRecord[];
   drugsWithStock: DrugWithLiveStock[];
@@ -76,6 +114,75 @@ interface PharmacyContextValue {
   ) => Promise<{ verificationSent: boolean }>;
   resendVerification: () => Promise<void>;
   logout: () => Promise<void>;
+  // Unified actions (automatically isolate to Demo Sandbox when isDemo === true)
+  saveDrug: (input: {
+    id?: string;
+    name: string;
+    genericName?: string;
+    category?: string;
+    barcode?: string;
+    form: string;
+    unit: string;
+    priceCents: number;
+    reorderLevel: number;
+  }) => Promise<void>;
+  removeDrug: (drug: DrugWithLiveStock) => Promise<void>;
+  saveSupplier: (input: {
+    id?: string;
+    name: string;
+    phone: string;
+    email?: string;
+    address?: string;
+    location?: string;
+  }) => Promise<void>;
+  removeSupplier: (supplier: SupplierRecord, activeBatchCount: number) => Promise<void>;
+  receiveStockBatch: (input: {
+    drug: DrugRecord;
+    supplier: SupplierRecord;
+    batchNo?: string;
+    quantity: number;
+    buyingPriceCents: number;
+    sellingPriceCents: number;
+    expiryDate: Date;
+    syncDrugPrice: boolean;
+  }) => Promise<void>;
+  toggleStockQuarantine: (stock: StockBatchRecord) => Promise<void>;
+  removeStockBatch: (stock: StockBatchRecord) => Promise<void>;
+  completePosSale: (input: {
+    items: { drugId: string; qty: number }[];
+    paidCents: number;
+    discountCents: number;
+    paymentMethod: PaymentMethod;
+    customerName?: string;
+    recordShortfallAsDebtor?: {
+      name: string;
+      phone: string;
+      dueDate?: Date | null;
+    };
+  }) => Promise<SaleRecord>;
+  fetchSaleItems: (saleId: string) => Promise<SaleItemRecord[]>;
+  createCreditDebtor: (input: {
+    name: string;
+    phone: string;
+    drugId: string;
+    quantity: number;
+    depositCents: number;
+    dueDate?: Date | null;
+  }) => Promise<void>;
+  recordDebtorRepayment: (debtorId: string, amountCents: number) => Promise<void>;
+  updateStaffMember: (
+    targetUid: string,
+    updates: {
+      pfno: string;
+      firstName: string;
+      lastName: string;
+      role: UserRole;
+      phone?: string;
+      active: boolean;
+    },
+  ) => Promise<void>;
+  savePharmacySettings: (next: PharmacySettings) => Promise<void>;
+  seedStarterPharmacyCatalog: () => Promise<void>;
 }
 
 const PharmacyContext = createContext<PharmacyContextValue | null>(null);
@@ -90,6 +197,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isDemo, setIsDemo] = useState(false);
+  const [demoState, setDemoState] = useState<DemoSandboxState>(() =>
+    createInitialDemoState(),
+  );
+
   const [connectionStatus, setConnectionStatus] = useState<
     ConnectionCheckStatus | "checking"
   >("checking");
@@ -128,6 +240,16 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     setConnectionDetail(res.detail);
   }
 
+  function enterDemoMode() {
+    setListenerError(null);
+    setDemoState(createInitialDemoState());
+    setIsDemo(true);
+  }
+
+  function resetDemoData() {
+    setDemoState(createInitialDemoState());
+  }
+
   useEffect(() => {
     let active = true;
     testConnection().then((res) => {
@@ -156,6 +278,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      // Real user signed in -> exit demo mode to prevent mixing states
+      setIsDemo(false);
+
       if (nextUser.email && nextUser.emailVerified) {
         try {
           const p = await ensureUserProfile({
@@ -176,19 +301,20 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const isBootstrap = Boolean(user?.emailVerified && isBootstrapEmail(user?.email));
-  const isAuthorized = Boolean(
+  const isRealAuthorized = Boolean(
     authReady &&
       user &&
       user.emailVerified &&
       (isBootstrap || (profile && profile.active)),
   );
-  const isManager = Boolean(
-    isAuthorized && (isBootstrap || profile?.role === "MANAGER"),
-  );
+  const isAuthorized = isDemo || isRealAuthorized;
+  const isManager =
+    isDemo ||
+    Boolean(isRealAuthorized && (isBootstrap || profile?.role === "MANAGER"));
 
-  // Attach real-time Firestore listeners only after auth is ready & verified staff
+  // Attach real-time Firestore listeners only for verified non-demo production sessions
   useEffect(() => {
-    if (!isAuthorized || !user) return;
+    if (isDemo || !isRealAuthorized || !user) return;
 
     const unsubs: (() => void)[] = [];
 
@@ -430,12 +556,31 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [isAuthorized, isManager, user]);
+  }, [isDemo, isRealAuthorized, isManager, user]);
+
+  const effectiveProfile = isDemo ? DEMO_PROFILE : profile;
+  const effectiveSettings = isDemo ? demoState.settings : settings;
+  const effectiveDrugs = isDemo ? demoState.drugs : drugs;
+  const effectiveStocks = isDemo ? demoState.stocks : stocks;
+  const effectiveSuppliers = isDemo ? demoState.suppliers : suppliers;
+  const effectiveSales = isDemo ? demoState.sales : sales;
+  const effectiveDebtors = isDemo ? demoState.debtors : debtors;
+  const effectiveAuditEvents = isDemo ? demoState.auditEvents : auditEvents;
+  const effectiveStaff = isDemo ? demoState.staff : staff;
 
   const drugsWithStock = useMemo(
-    () => computeDrugsWithLiveStock(drugs, stocks),
-    [drugs, stocks],
+    () => computeDrugsWithLiveStock(effectiveDrugs, effectiveStocks),
+    [effectiveDrugs, effectiveStocks],
   );
+
+  function getActor(): { uid: string; name: string } {
+    if (isDemo) return DEMO_ACTOR;
+    if (!user) throw new Error("Authentication required.");
+    const name = profile
+      ? `${profile.firstName} ${profile.lastName}`
+      : user.displayName || user.email || "Staff";
+    return { uid: user.uid, name };
+  }
 
   async function signInGoogle() {
     await signInWithPopup(auth, googleProvider);
@@ -466,34 +611,181 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function logout() {
-    await signOut(auth);
+    setIsDemo(false);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+  }
+
+  async function saveDrug(input: Parameters<PharmacyContextValue["saveDrug"]>[0]) {
+    if (isDemo) {
+      setDemoState((prev) => demoSaveDrug(prev, input));
+      return;
+    }
+    await fsSaveDrug(getActor(), input);
+  }
+
+  async function removeDrug(drug: DrugWithLiveStock) {
+    if (isDemo) {
+      if (drug.available > 0) {
+        throw new Error("Cannot delete a drug that still has sellable stock.");
+      }
+      setDemoState((prev) => demoRemoveDrug(prev, drug.id, drug.name));
+      return;
+    }
+    await fsRemoveDrug(getActor(), drug);
+  }
+
+  async function saveSupplier(input: Parameters<PharmacyContextValue["saveSupplier"]>[0]) {
+    if (isDemo) {
+      setDemoState((prev) => demoSaveSupplier(prev, input));
+      return;
+    }
+    await fsSaveSupplier(getActor(), input);
+  }
+
+  async function removeSupplier(supplier: SupplierRecord, activeBatchCount: number) {
+    if (isDemo) {
+      setDemoState((prev) => demoRemoveSupplier(prev, supplier, activeBatchCount));
+      return;
+    }
+    await fsRemoveSupplier(getActor(), supplier, activeBatchCount);
+  }
+
+  async function receiveStockBatch(
+    input: Parameters<PharmacyContextValue["receiveStockBatch"]>[0],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoReceiveStockBatch(prev, input));
+      return;
+    }
+    await fsReceiveStockBatch(getActor(), input);
+  }
+
+  async function toggleStockQuarantine(stock: StockBatchRecord) {
+    if (isDemo) {
+      setDemoState((prev) => demoToggleStockQuarantine(prev, stock));
+      return;
+    }
+    await fsToggleStockQuarantine(getActor(), stock);
+  }
+
+  async function removeStockBatch(stock: StockBatchRecord) {
+    if (isDemo) {
+      setDemoState((prev) => demoRemoveStockBatch(prev, stock));
+      return;
+    }
+    await fsRemoveStockBatch(getActor(), stock);
+  }
+
+  async function completePosSale(
+    input: Parameters<PharmacyContextValue["completePosSale"]>[0],
+  ): Promise<SaleRecord> {
+    if (isDemo) {
+      const result = demoCompletePosSale(demoState, input);
+      setDemoState(result.nextState);
+      return result.sale;
+    }
+    return fsCompletePosSale(getActor(), input);
+  }
+
+  const fetchSaleItems = React.useCallback(
+    async (saleId: string): Promise<SaleItemRecord[]> => {
+      if (isDemo) {
+        return demoState.saleItemsById[saleId] ?? [];
+      }
+      return fsFetchSaleItems(saleId);
+    },
+    [isDemo, demoState.saleItemsById],
+  );
+
+  async function createCreditDebtor(
+    input: Parameters<PharmacyContextValue["createCreditDebtor"]>[0],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoCreateCreditDebtor(prev, input));
+      return;
+    }
+    await fsCreateCreditDebtor(getActor(), input);
+  }
+
+  async function recordDebtorRepayment(debtorId: string, amountCents: number) {
+    if (isDemo) {
+      setDemoState((prev) => demoRecordDebtorRepayment(prev, debtorId, amountCents));
+      return;
+    }
+    await fsRecordDebtorRepayment(getActor(), debtorId, amountCents);
+  }
+
+  async function updateStaffMember(
+    targetUid: string,
+    updates: Parameters<PharmacyContextValue["updateStaffMember"]>[1],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoUpdateStaffMember(prev, targetUid, updates));
+      return;
+    }
+    await fsUpdateStaffMember(getActor(), targetUid, updates);
+  }
+
+  async function savePharmacySettings(next: PharmacySettings) {
+    if (isDemo) {
+      setDemoState((prev) => demoSavePharmacySettings(prev, next));
+      return;
+    }
+    await fsSavePharmacySettings(getActor(), next);
+  }
+
+  async function seedStarterPharmacyCatalog() {
+    if (isDemo) {
+      resetDemoData();
+      return;
+    }
+    await fsSeedStarterPharmacyCatalog(getActor());
   }
 
   const value: PharmacyContextValue = {
     user,
-    profile,
-    authReady,
+    profile: effectiveProfile,
+    authReady: isDemo ? true : authReady,
+    isDemo,
     isAuthorized,
     isManager,
     connectionStatus,
     connectionDetail,
-    listenerError,
+    listenerError: isDemo ? null : listenerError,
     clearListenerError,
     refreshConnection,
-    settings,
-    drugs,
+    enterDemoMode,
+    resetDemoData,
+    settings: effectiveSettings,
+    drugs: effectiveDrugs,
     drugsWithStock,
-    stocks,
-    suppliers,
-    sales,
-    debtors,
-    auditEvents,
-    staff,
+    stocks: effectiveStocks,
+    suppliers: effectiveSuppliers,
+    sales: effectiveSales,
+    debtors: effectiveDebtors,
+    auditEvents: effectiveAuditEvents,
+    staff: effectiveStaff,
     signInGoogle,
     signInEmail,
     registerWithEmail,
     resendVerification,
     logout,
+    saveDrug,
+    removeDrug,
+    saveSupplier,
+    removeSupplier,
+    receiveStockBatch,
+    toggleStockQuarantine,
+    removeStockBatch,
+    completePosSale,
+    fetchSaleItems,
+    createCreditDebtor,
+    recordDebtorRepayment,
+    updateStaffMember,
+    savePharmacySettings,
+    seedStarterPharmacyCatalog,
   };
 
   return <PharmacyContext.Provider value={value}>{children}</PharmacyContext.Provider>;

@@ -16,7 +16,6 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
-import { seedStarterPharmacyCatalog } from "@/lib/firestore-service";
 import { formatMoney } from "@/lib/money";
 import { Button, Card, PageHeader, StatusText } from "@/components/ui";
 
@@ -72,12 +71,15 @@ export default function DashboardPage() {
   const {
     user,
     profile,
+    isDemo,
+    isAuthorized,
     isManager,
     settings,
     drugsWithStock,
     stocks,
     sales,
     debtors,
+    seedStarterPharmacyCatalog,
   } = usePharmacy();
   const [nowMs] = useState(() => Date.now());
   const [seeding, setSeeding] = useState(false);
@@ -154,14 +156,11 @@ export default function DashboardPage() {
   }, [sales, debtors, drugsWithStock, stocks, settings, nowMs]);
 
   async function handleSeed() {
-    if (!user) return;
+    if (!isAuthorized) return;
     setSeeding(true);
     setSeedError(null);
     try {
-      await seedStarterPharmacyCatalog({
-        uid: user.uid,
-        name: profile ? `${profile.firstName} ${profile.lastName}` : user.email || "Manager",
-      });
+      await seedStarterPharmacyCatalog();
     } catch (e) {
       setSeedError(e instanceof Error ? e.message : "Failed to initialize catalog.");
     } finally {
@@ -367,7 +366,7 @@ export default function DashboardPage() {
         </div>
         {sales.length === 0 ? (
           <div className="px-5 py-10 text-center text-sm text-sky-300/60">
-            No sales recorded in suwaseva-db yet. Open the Point of Sale terminal to
+            No sales recorded in {isDemo ? "Demo Sandbox" : "suwaseva-db"} yet. Open the Point of Sale terminal to
             process the first transaction.
           </div>
         ) : (

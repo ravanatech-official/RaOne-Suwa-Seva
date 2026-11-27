@@ -201,6 +201,7 @@ service cloud.firestore {
         && isVerifiedUser()
         && isValidUser(incoming())
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
@@ -291,7 +292,12 @@ service cloud.firestore {
         && isValidSale(incoming())
         && incoming().soldBy == request.auth.uid
         && incoming().createdAt == request.time;
-      allow update, delete: if isValidId(saleId) && isAdmin();
+      allow update: if isValidId(saleId)
+        && isAdmin()
+        && isValidSale(incoming())
+        && incoming().soldBy == existing().soldBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(saleId) && isAdmin();
 
       // Master Gate for sale line items
       match /items/{itemId} {
@@ -303,7 +309,11 @@ service cloud.firestore {
           && isValidSaleItem(incoming())
           && existsAfter(/databases/$(database)/documents/sales/$(saleId))
           && getAfter(/databases/$(database)/documents/sales/$(saleId)).data.soldBy == request.auth.uid;
-        allow update, delete: if isValidId(saleId) && isValidId(itemId) && isAdmin();
+        allow update: if isValidId(saleId)
+          && isValidId(itemId)
+          && isAdmin()
+          && isValidSaleItem(incoming());
+        allow delete: if isValidId(saleId) && isValidId(itemId) && isAdmin();
       }
     }
 
@@ -349,11 +359,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Global Settings (Staff can read currency/branch config; Manager/Owner writes)
+    // Global Settings (Staff can read currency/branch config; Manager/Owner writes single 'pharmacy' doc)
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && isStaffOrOwner();
+      allow get: if settingId == 'pharmacy' && isStaffOrOwner();
       allow list: if isStaffOrOwner();
-      allow create, update: if isValidId(settingId)
+      allow create, update: if settingId == 'pharmacy'
         && isAdmin()
         && isValidSettings(incoming())
         && incoming().updatedBy == request.auth.uid

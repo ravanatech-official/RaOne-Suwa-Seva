@@ -5,9 +5,12 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Database,
+  FlaskConical,
   Loader2,
+  LogOut,
   MailCheck,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
 } from "lucide-react";
 import { usePharmacy } from "./firebase-provider";
@@ -26,23 +29,25 @@ export function AuthGate({
     user,
     profile,
     authReady,
+    isDemo,
     isAuthorized,
     isManager,
     connectionStatus,
     listenerError,
     clearListenerError,
     refreshConnection,
+    resetDemoData,
     resendVerification,
     logout,
   } = usePharmacy();
 
   useEffect(() => {
-    if (authReady && !user) {
+    if (!isDemo && authReady && !user) {
       router.replace("/login");
     }
-  }, [authReady, user, router]);
+  }, [isDemo, authReady, user, router]);
 
-  if (!authReady || !user) {
+  if (!isDemo && (!authReady || !user)) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="flex items-center gap-2.5 text-sm text-sky-200/80">
@@ -53,7 +58,7 @@ export function AuthGate({
     );
   }
 
-  if (connectionStatus === "database-missing") {
+  if (!isDemo && connectionStatus === "database-missing") {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <Card className="w-full max-w-lg p-6">
@@ -85,7 +90,7 @@ export function AuthGate({
     );
   }
 
-  if (!user.emailVerified) {
+  if (!isDemo && user && !user.emailVerified) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <Card className="w-full max-w-md p-6">
@@ -116,7 +121,7 @@ export function AuthGate({
     );
   }
 
-  if (!isAuthorized) {
+  if (!isDemo && !isAuthorized && user) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6">
         <Card className="w-full max-w-md p-6">
@@ -169,11 +174,50 @@ export function AuthGate({
     );
   }
 
+  async function handleExitDemo() {
+    await logout();
+    router.replace("/login");
+  }
+
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
       <Sidebar />
       <main className="flex-1 p-4 md:p-8">
         <div className="mx-auto max-w-6xl">
+          {isDemo && (
+            <Card className="no-print mb-5 border-brand-400/40 bg-brand-600/15 px-4 py-3 text-xs text-sky-100">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <FlaskConical className="h-4 w-4 shrink-0 text-brand-300" />
+                  <span>
+                    <strong className="text-white">Unrestricted Demo Sandbox:</strong>{" "}
+                    Full Manager access enabled for testing. All changes stay in local browser memory — live{" "}
+                    <span className="font-mono text-brand-300">suwaseva-db</span> data is 100% isolated and protected.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={resetDemoData}
+                    className="px-3 py-1.5 text-xs"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset Demo Data
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => void handleExitDemo()}
+                    className="px-3 py-1.5 text-xs text-rose-200 hover:bg-rose-500/20"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Exit Demo
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
           {listenerError && (
             <Card className="mb-4 border-rose-400/35 bg-rose-500/15 p-3.5 text-xs text-rose-100">
               <div className="flex flex-wrap items-center justify-between gap-2">

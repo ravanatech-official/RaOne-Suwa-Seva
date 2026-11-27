@@ -61,7 +61,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 export function Sidebar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const { profile, user, isManager, settings, logout } = usePharmacy();
+  const { profile, user, isDemo, isManager, settings, logout } = usePharmacy();
 
   const fullName = profile
     ? `${profile.firstName} ${profile.lastName}`
@@ -101,7 +101,7 @@ export function Sidebar() {
         )}
       >
         {/* Brand Header */}
-        <div className="border-b border-[#11305c] px-5 py-4">
+        <div className="border-b border-[#11305c] px-4 py-3">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-brand-400 to-brand-700 text-white shadow-[0_0_20px_rgba(40,168,234,0.55)]">
               <ShieldPlus className="h-5 w-5" />
@@ -115,14 +115,16 @@ export function Sidebar() {
               </p>
             </div>
           </div>
-          <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-sky-300/70">
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] text-sky-300/70">
             <Activity className="h-3 w-3 text-brand-400" />
-            <span className="truncate">{settings.branchName}</span>
+            <span className="truncate">
+              {isDemo ? "Demo Sandbox · Isolated" : settings.branchName}
+            </span>
           </div>
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 space-y-5 overflow-y-auto p-3">
+        <nav className="flex-1 space-y-3 overflow-y-auto px-3 py-2.5">
           {NAV_GROUPS.map((group) => {
             const visible = group.items.filter(
               (item) => !item.managerOnly || isManager,
@@ -130,7 +132,7 @@ export function Sidebar() {
             if (visible.length === 0) return null;
             return (
               <div key={group.title}>
-                <p className="px-3 pb-1.5 text-xs font-medium text-sky-400/60">
+                <p className="px-3 pb-1 text-[11px] font-medium text-sky-400/60">
                   {group.title}
                 </p>
                 <div className="space-y-0.5">
@@ -145,7 +147,7 @@ export function Sidebar() {
                         href={item.href}
                         onClick={() => setOpen(false)}
                         className={clsx(
-                          "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition whitespace-nowrap",
+                          "flex items-center gap-3 rounded-lg px-3 py-1.5 text-sm font-medium transition whitespace-nowrap",
                           active
                             ? "border border-brand-400/35 bg-brand-600/25 text-white shadow-[0_0_18px_-6px_rgba(40,168,234,0.6)]"
                             : "border border-transparent text-sky-200/80 hover:bg-[#0b254b] hover:text-white",
@@ -168,8 +170,8 @@ export function Sidebar() {
         </nav>
 
         {/* User Profile & Sign Out */}
-        <div className="border-t border-[#11305c] p-3">
-          <div className="mb-2 flex items-center gap-3 rounded-lg px-2 py-2">
+        <div className="border-t border-[#11305c] px-3 py-2.5">
+          <div className="mb-1 flex items-center gap-3 rounded-lg px-2 py-1.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-brand-400/40 bg-brand-700 text-xs font-semibold text-white">
               {initials || "RS"}
             </div>
@@ -178,17 +180,19 @@ export function Sidebar() {
                 {fullName}
               </p>
               <p className="truncate text-xs text-sky-300/75">
-                {isManager ? "Manager" : "Pharmacist"} · {profile?.pfno || "SSO"}
+                {isDemo
+                  ? "Demo Manager · Sandbox"
+                  : `${isManager ? "Manager" : "Pharmacist"} · ${profile?.pfno || "SSO"}`}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void logout()}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-sm font-medium text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            Sign out
+            {isDemo ? "Exit Demo" : "Sign out"}
           </button>
         </div>
       </aside>

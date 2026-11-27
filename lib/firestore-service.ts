@@ -6,6 +6,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   orderBy,
   query,
   runTransaction,
@@ -786,10 +787,15 @@ export async function seedStarterPharmacyCatalog(actor: {
 }): Promise<void> {
   const path = "drugs/seed";
   try {
+    const existingDrugs = await getDocs(query(collection(db, "drugs"), limit(1)));
+    if (!existingDrugs.empty) {
+      return;
+    }
+
     const parentBatch = writeBatch(db);
     const stockBatch = writeBatch(db);
-    const sup1 = newId("sup");
-    const sup2 = newId("sup");
+    const sup1 = "sup_starter_medcore";
+    const sup2 = "sup_starter_ceylon";
 
     parentBatch.set(doc(db, "suppliers", sup1), {
       name: "MedCore Global Pharma Distributors",
@@ -811,17 +817,17 @@ export async function seedStarterPharmacyCatalog(actor: {
     });
 
     const starterDrugs = [
-      { name: "Paracetamol 500mg", genericName: "Acetaminophen", category: "Analgesic", barcode: "890100100001", form: "Tablet", unit: "tabs", price: 150, reorder: 50, qty: 400, expDays: 365, sup: sup1 },
-      { name: "Amoxicillin 500mg", genericName: "Amoxicillin Trihydrate", category: "Antibiotic", barcode: "890100100002", form: "Capsule", unit: "caps", price: 420, reorder: 30, qty: 180, expDays: 180, sup: sup1 },
-      { name: "Omeprazole 20mg", genericName: "Omeprazole DR", category: "Gastrointestinal", barcode: "890100100003", form: "Capsule", unit: "caps", price: 380, reorder: 25, qty: 120, expDays: 14, sup: sup2 },
-      { name: "Atorvastatin 20mg", genericName: "Atorvastatin Calcium", category: "Cardiovascular", barcode: "890100100004", form: "Tablet", unit: "tabs", price: 650, reorder: 20, qty: 90, expDays: 290, sup: sup1 },
-      { name: "Metformin 500mg XR", genericName: "Metformin HCl", category: "Diabetes & Endocrine", barcode: "890100100005", form: "Tablet", unit: "tabs", price: 290, reorder: 40, qty: 8, expDays: 220, sup: sup2 },
-      { name: "Salbutamol Inhaler 100mcg", genericName: "Albuterol Sulfate", category: "Respiratory", barcode: "890100100006", form: "Inhaler", unit: "pcs", price: 1250, reorder: 10, qty: 24, expDays: 420, sup: sup1 },
-      { name: "Azithromycin 250mg", genericName: "Azithromycin Dihydrate", category: "Antibiotic", barcode: "890100100007", form: "Tablet", unit: "tabs", price: 540, reorder: 15, qty: 0, expDays: 300, sup: sup2 },
+      { id: "drug_starter_01", stkId: "stk_starter_01", name: "Paracetamol 500mg", genericName: "Acetaminophen", category: "Analgesic", barcode: "890100100001", form: "Tablet", unit: "tabs", price: 150, reorder: 50, qty: 400, expDays: 365, sup: sup1 },
+      { id: "drug_starter_02", stkId: "stk_starter_02", name: "Amoxicillin 500mg", genericName: "Amoxicillin Trihydrate", category: "Antibiotic", barcode: "890100100002", form: "Capsule", unit: "caps", price: 420, reorder: 30, qty: 180, expDays: 180, sup: sup1 },
+      { id: "drug_starter_03", stkId: "stk_starter_03", name: "Omeprazole 20mg", genericName: "Omeprazole DR", category: "Gastrointestinal", barcode: "890100100003", form: "Capsule", unit: "caps", price: 380, reorder: 25, qty: 120, expDays: 14, sup: sup2 },
+      { id: "drug_starter_04", stkId: "stk_starter_04", name: "Atorvastatin 20mg", genericName: "Atorvastatin Calcium", category: "Cardiovascular", barcode: "890100100004", form: "Tablet", unit: "tabs", price: 650, reorder: 20, qty: 90, expDays: 290, sup: sup1 },
+      { id: "drug_starter_05", stkId: "stk_starter_05", name: "Metformin 500mg XR", genericName: "Metformin HCl", category: "Diabetes & Endocrine", barcode: "890100100005", form: "Tablet", unit: "tabs", price: 290, reorder: 40, qty: 8, expDays: 220, sup: sup2 },
+      { id: "drug_starter_06", stkId: "stk_starter_06", name: "Salbutamol Inhaler 100mcg", genericName: "Albuterol Sulfate", category: "Respiratory", barcode: "890100100006", form: "Inhaler", unit: "pcs", price: 1250, reorder: 10, qty: 24, expDays: 420, sup: sup1 },
+      { id: "drug_starter_07", stkId: "stk_starter_07", name: "Azithromycin 250mg", genericName: "Azithromycin Dihydrate", category: "Antibiotic", barcode: "890100100007", form: "Tablet", unit: "tabs", price: 540, reorder: 15, qty: 0, expDays: 300, sup: sup2 },
     ];
 
     for (const item of starterDrugs) {
-      const drugId = newId("drug");
+      const drugId = item.id;
       parentBatch.set(doc(db, "drugs", drugId), {
         name: item.name,
         genericName: item.genericName,
@@ -836,7 +842,7 @@ export async function seedStarterPharmacyCatalog(actor: {
         updatedAt: serverTimestamp(),
       });
       if (item.qty > 0) {
-        const stockId = newId("stk");
+        const stockId = item.stkId;
         stockBatch.set(doc(db, "stocks", stockId), {
           drugId,
           drugName: item.name,

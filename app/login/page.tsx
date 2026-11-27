@@ -8,6 +8,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Database,
+  FlaskConical,
   Lock,
   Mail,
   ShieldPlus,
@@ -20,7 +21,9 @@ export default function LoginPage() {
   const {
     user,
     authReady,
+    isDemo,
     connectionStatus,
+    enterDemoMode,
     signInGoogle,
     signInEmail,
     registerWithEmail,
@@ -36,10 +39,26 @@ export default function LoginPage() {
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    if (authReady && user) {
+    if (isDemo || (authReady && user)) {
       router.replace("/dashboard");
     }
-  }, [authReady, user, router]);
+  }, [authReady, isDemo, user, router]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("demo") === "1" && !user && !isDemo) {
+      enterDemoMode();
+      router.replace("/dashboard");
+    }
+  }, [user, isDemo, enterDemoMode, router]);
+
+  function handleLaunchDemo() {
+    setError(null);
+    setNotice(null);
+    enterDemoMode();
+    router.replace("/dashboard");
+  }
 
   async function handleGoogle() {
     setError(null);
@@ -114,6 +133,33 @@ export default function LoginPage() {
             </div>
           </div>
         )}
+
+        {/* Unrestricted Isolated Demo Sandbox Card */}
+        <Card className="mb-4 border-brand-400/45 bg-gradient-to-br from-brand-600/20 to-[#061c3d]/90 p-5">
+          <div className="mb-2.5 flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-400/40 bg-brand-600/30 text-brand-200">
+              <FlaskConical className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                Unrestricted Demo Sandbox
+              </h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-sky-200/80">
+                Try every Manager &amp; POS feature freely with pre-loaded FEFO stock — completely isolated from real pharmacy data.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            onClick={handleLaunchDemo}
+            disabled={pending}
+            className="w-full"
+          >
+            <FlaskConical className="h-4 w-4" />
+            Launch Demo Sandbox (Full Access)
+            <ArrowRight className="h-4 w-4" />
+          </Button>
+        </Card>
 
         <Card className="p-6">
           <Button

@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Edit3, ShieldCheck, UserCheck, UserX } from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
-import { updateStaffMember } from "@/lib/firestore-service";
 import { FIELD_LIMITS, UserProfile, UserRole } from "@/lib/pharmacy-types";
 import {
   Button,
@@ -21,7 +20,7 @@ import {
 } from "@/components/ui";
 
 function StaffView() {
-  const { user, profile, staff } = usePharmacy();
+  const { isAuthorized, profile, staff, updateStaffMember } = usePharmacy();
   const [editing, setEditing] = useState<UserProfile | null>(null);
   const [pfno, setPfno] = useState("");
   const [firstName, setFirstName] = useState("");
@@ -32,9 +31,7 @@ function StaffView() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
-  const actorName = profile
-    ? `${profile.firstName} ${profile.lastName}`
-    : user?.email || "Manager";
+  const selfUid = profile?.uid;
 
   function openEdit(member: UserProfile) {
     setEditing(member);
@@ -49,15 +46,15 @@ function StaffView() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!user || !editing) return;
-    if (editing.uid === user.uid && (!active || role !== "MANAGER")) {
+    if (!isAuthorized || !editing) return;
+    if (editing.uid === selfUid && (!active || role !== "MANAGER")) {
       setError("You cannot demote or deactivate your own active Manager account.");
       return;
     }
     setError(null);
     setPending(true);
     try {
-      await updateStaffMember({ uid: user.uid, name: actorName }, editing.uid, {
+      await updateStaffMember(editing.uid, {
         pfno,
         firstName,
         lastName,
@@ -74,10 +71,10 @@ function StaffView() {
   }
 
   async function quickToggleActive(member: UserProfile) {
-    if (!user || member.uid === user.uid) return;
+    if (!isAuthorized || member.uid === selfUid) return;
     setPending(true);
     try {
-      await updateStaffMember({ uid: user.uid, name: actorName }, member.uid, {
+      await updateStaffMember(member.uid, {
         pfno: member.pfno,
         firstName: member.firstName,
         lastName: member.lastName,
@@ -130,7 +127,7 @@ function StaffView() {
             </thead>
             <tbody>
               {staff.map((u) => {
-                const isSelf = u.uid === user?.uid;
+                const isSelf = u.uid === selfUid;
                 return (
                   <tr key={u.uid} className="hover:bg-[#0b254b]/60">
                     <Td>
@@ -238,7 +235,7 @@ function StaffView() {
                 label="System Role"
                 value={role}
                 onChange={(e) => setRole(e.target.value as UserRole)}
-                disabled={editing.uid === user?.uid}
+                disabled={editing.uid === selfUid}
               >
                 <option value="PHARMACIST">Pharmacist</option>
                 <option value="MANAGER">Manager</option>
@@ -256,7 +253,7 @@ function StaffView() {
               <input
                 type="checkbox"
                 checked={active}
-                disabled={editing.uid === user?.uid}
+                disabled={editing.uid === selfUid}
                 onChange={(e) => setActive(e.target.checked)}
                 className="rounded border-[#1a4885]"
               />

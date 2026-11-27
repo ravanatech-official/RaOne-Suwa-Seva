@@ -5,7 +5,6 @@ import { CheckCircle2, Database, RefreshCw, Save } from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
 import { FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID } from "@/lib/firebase";
-import { savePharmacySettings } from "@/lib/firestore-service";
 import { SUPPORTED_CURRENCIES } from "@/lib/money";
 import { FIELD_LIMITS, PharmacySettings } from "@/lib/pharmacy-types";
 import {
@@ -19,9 +18,11 @@ import {
 
 function SettingsForm({
   initialSettings,
+  isDemo,
   onSaveSettings,
 }: {
   initialSettings: PharmacySettings;
+  isDemo: boolean;
   onSaveSettings: (next: PharmacySettings) => Promise<void>;
 }) {
   const [companyName, setCompanyName] = useState(initialSettings.companyName);
@@ -136,7 +137,9 @@ function SettingsForm({
       {savedNotice && (
         <div className="flex items-center gap-2 rounded-lg border border-brand-400/35 bg-brand-600/20 px-3 py-2 text-xs font-medium text-brand-100">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-300" />
-          Global pharmacy configuration synced to {FIREBASE_DATABASE_ID}.
+          {isDemo
+            ? "Demo pharmacy settings updated in local sandbox memory."
+            : `Global pharmacy configuration synced to ${FIREBASE_DATABASE_ID}.`}
         </div>
       )}
 
@@ -152,20 +155,18 @@ function SettingsForm({
 
 function SettingsView() {
   const {
-    user,
-    profile,
+    isAuthorized,
+    isDemo,
     settings,
     connectionStatus,
     connectionDetail,
     refreshConnection,
+    savePharmacySettings,
   } = usePharmacy();
 
   async function onSaveSettings(next: PharmacySettings) {
-    if (!user) return;
-    const actorName = profile
-      ? `${profile.firstName} ${profile.lastName}`
-      : user.email || "Manager";
-    await savePharmacySettings({ uid: user.uid, name: actorName }, next);
+    if (!isAuthorized) return;
+    await savePharmacySettings(next);
   }
 
   return (
@@ -180,6 +181,7 @@ function SettingsView() {
           <SettingsForm
             key={JSON.stringify(settings)}
             initialSettings={settings}
+            isDemo={isDemo}
             onSaveSettings={onSaveSettings}
           />
         </Card>

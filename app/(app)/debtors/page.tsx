@@ -3,10 +3,6 @@
 import { useMemo, useState } from "react";
 import { Banknote, Plus } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
-import {
-  createCreditDebtor,
-  recordDebtorRepayment,
-} from "@/lib/firestore-service";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { DebtorRecord, FIELD_LIMITS } from "@/lib/pharmacy-types";
 import {
@@ -24,7 +20,14 @@ import {
 } from "@/components/ui";
 
 export default function DebtorsPage() {
-  const { user, profile, debtors, drugsWithStock, settings } = usePharmacy();
+  const {
+    isAuthorized,
+    debtors,
+    drugsWithStock,
+    settings,
+    createCreditDebtor,
+    recordDebtorRepayment,
+  } = usePharmacy();
   const sellableDrugs = useMemo(
     () => drugsWithStock.filter((d) => d.available > 0 && d.price > 0),
     [drugsWithStock],
@@ -70,7 +73,7 @@ export default function DebtorsPage() {
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!isAuthorized) return;
     setError(null);
 
     const qty = Number(quantity);
@@ -89,20 +92,14 @@ export default function DebtorsPage() {
 
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Staff";
-      await createCreditDebtor(
-        { uid: user.uid, name: actorName },
-        {
-          name,
-          phone,
-          drugId,
-          quantity: qty,
-          depositCents,
-          dueDate: dueDate ? new Date(dueDate) : null,
-        },
-      );
+      await createCreditDebtor({
+        name,
+        phone,
+        drugId,
+        quantity: qty,
+        depositCents,
+        dueDate: dueDate ? new Date(dueDate) : null,
+      });
       setAddOpen(false);
     } catch (err) {
       setError(
@@ -119,7 +116,7 @@ export default function DebtorsPage() {
 
   async function handleRepay(e: React.FormEvent) {
     e.preventDefault();
-    if (!user || !repayTarget) return;
+    if (!isAuthorized || !repayTarget) return;
     setError(null);
 
     let amtCents: number;
@@ -133,14 +130,7 @@ export default function DebtorsPage() {
 
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Staff";
-      await recordDebtorRepayment(
-        { uid: user.uid, name: actorName },
-        repayTarget.id,
-        amtCents,
-      );
+      await recordDebtorRepayment(repayTarget.id, amtCents);
       setRepayTarget(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Repayment failed.");

@@ -28,7 +28,7 @@ const ACTION_FILTERS = [
 ] as const;
 
 function AuditView() {
-  const { auditEvents } = usePharmacy();
+  const { auditEvents, isDemo } = usePharmacy();
   const [search, setSearch] = useState("");
   const [actionGroup, setActionGroup] = useState<string>("ALL");
 
@@ -56,7 +56,11 @@ function AuditView() {
     <>
       <PageHeader
         title="Immutable Audit Trail"
-        subtitle="Chronological compliance log recorded in suwaseva-db (append-only for staff)"
+        subtitle={
+          isDemo
+            ? "Chronological compliance log recorded in Demo Sandbox (isolated from production DB)"
+            : "Chronological compliance log recorded in suwaseva-db (append-only for staff)"
+        }
       />
 
       <Card className="mb-4 p-4">

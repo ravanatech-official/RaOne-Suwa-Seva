@@ -47,5 +47,8 @@ describe("firestore.rules security invariants", () => {
     expect(rules).toMatch(/match \/auditEvents\/\{eventId\}[\s\S]*allow update, delete: if false;/);
     expect(rules).not.toMatch(/allow list:\s*if isSignedIn\(\);/);
     expect(rules).not.toMatch(/allow read:\s*if isSignedIn\(\);/);
+    expect(rules).toContain("settingId == 'pharmacy'");
+    expect(rules).toContain("incoming().email == existing().email");
+    expect(rules).toMatch(/match \/sales\/\{saleId\}[\s\S]*isValidSale\(incoming\(\)\)/);
   });
 });

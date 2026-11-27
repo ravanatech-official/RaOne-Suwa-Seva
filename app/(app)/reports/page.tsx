@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Download, FileSpreadsheet, Loader2, Printer } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
 import { parseRange, toDateInput } from "@/lib/dates";
-import { fetchSaleItems } from "@/lib/firestore-service";
 import { formatMoney, fromCents } from "@/lib/money";
 import { SaleItemRecord, SaleRecord } from "@/lib/pharmacy-types";
 import { generateThermalReceiptPdf } from "@/lib/receipt-pdf";
@@ -25,7 +24,7 @@ function csvSafe(value: string): string {
 }
 
 export default function ReportsPage() {
-  const { sales, settings } = usePharmacy();
+  const { sales, settings, fetchSaleItems } = usePharmacy();
 
   const defaultRange = useMemo(() => parseRange(), []);
   const [fromStr, setFromStr] = useState(() => toDateInput(defaultRange.start));
@@ -43,7 +42,7 @@ export default function ReportsPage() {
   );
 
   const missingSales = useMemo(
-    () => filteredSales.filter((s) => !itemsBySale[s.id]),
+    () => filteredSales.filter((s) => !itemsBySale[s.id] && !s.items),
     [filteredSales, itemsBySale],
   );
   const loadingItems = missingSales.length > 0;
@@ -72,7 +71,7 @@ export default function ReportsPage() {
     return () => {
       cancelled = true;
     };
-  }, [missingSales]);
+  }, [missingSales, fetchSaleItems]);
 
   const revenue = useMemo(
     () => filteredSales.reduce((sum, s) => sum + s.total, 0),
@@ -88,7 +87,7 @@ export default function ReportsPage() {
     let units = 0;
     const byDrug = new Map<string, { qty: number; revenue: number }>();
     for (const s of filteredSales) {
-      const lines = itemsBySale[s.id] ?? [];
+      const lines = s.items ?? itemsBySale[s.id] ?? [];
       for (const line of lines) {
         units += line.quantity;
         const cur = byDrug.get(line.drugName) ?? { qty: 0, revenue: 0 };
@@ -131,7 +130,7 @@ export default function ReportsPage() {
     ];
 
     for (const s of filteredSales) {
-      const lines = itemsBySale[s.id] ?? (await fetchSaleItems(s.id));
+      const lines = s.items ?? itemsBySale[s.id] ?? (await fetchSaleItems(s.id));
       for (const it of lines) {
         rows.push([
           s.serial,
@@ -159,7 +158,7 @@ export default function ReportsPage() {
   }
 
   async function downloadSaleReceipt(sale: SaleRecord) {
-    const items = itemsBySale[sale.id] ?? (await fetchSaleItems(sale.id));
+    const items = sale.items ?? itemsBySale[sale.id] ?? (await fetchSaleItems(sale.id));
     const bytes = await generateThermalReceiptPdf({
       serial: sale.serial,
       date: sale.createdAt.toLocaleString(),

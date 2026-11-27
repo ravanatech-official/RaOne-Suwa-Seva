@@ -14,7 +14,6 @@ import {
   Trash2,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
-import { completePosSale } from "@/lib/firestore-service";
 import { formatMoney, tryToCents } from "@/lib/money";
 import {
   DrugWithLiveStock,
@@ -41,7 +40,7 @@ interface ParkedCart {
 }
 
 export default function PosPage() {
-  const { user, profile, drugsWithStock, settings } = usePharmacy();
+  const { isAuthorized, drugsWithStock, settings, completePosSale } = usePharmacy();
   const searchRef = useRef<HTMLInputElement>(null);
 
   const sellableDrugs = useMemo(
@@ -219,7 +218,7 @@ export default function PosPage() {
 
   async function finalizeSale() {
     setError(null);
-    if (!user) return;
+    if (!isAuthorized) return;
     if (cart.length === 0) {
       setError("Cart is empty.");
       return;
@@ -241,23 +240,17 @@ export default function PosPage() {
 
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.displayName || user.email || "Staff";
-      const completed = await completePosSale(
-        { uid: user.uid, name: actorName },
-        {
-          items: cart.map((l) => ({ drugId: l.drugId, qty: l.qty })),
-          paidCents,
-          discountCents,
-          paymentMethod,
-          customerName: customerName.trim() || undefined,
-          recordShortfallAsDebtor:
-            balance < 0 && recordDebtor
-              ? { name: customerName.trim(), phone: debtorPhone.trim() }
-              : undefined,
-        },
-      );
+      const completed = await completePosSale({
+        items: cart.map((l) => ({ drugId: l.drugId, qty: l.qty })),
+        paidCents,
+        discountCents,
+        paymentMethod,
+        customerName: customerName.trim() || undefined,
+        recordShortfallAsDebtor:
+          balance < 0 && recordDebtor
+            ? { name: customerName.trim(), phone: debtorPhone.trim() }
+            : undefined,
+      });
       setReceipt(completed);
       setCart([]);
       setPaid("");

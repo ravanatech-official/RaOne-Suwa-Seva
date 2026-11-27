@@ -3,7 +3,6 @@
 import { useMemo, useState } from "react";
 import { Edit3, Plus, Search, Trash2 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
-import { removeDrug, saveDrug } from "@/lib/firestore-service";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import {
   DRUG_CATEGORIES,
@@ -27,7 +26,8 @@ import {
 } from "@/components/ui";
 
 export default function DrugsPage() {
-  const { user, profile, isManager, drugsWithStock, settings } = usePharmacy();
+  const { isAuthorized, isManager, drugsWithStock, settings, saveDrug, removeDrug } =
+    usePharmacy();
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
@@ -108,7 +108,7 @@ export default function DrugsPage() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!isAuthorized) return;
     setError(null);
     let priceCents: number;
     try {
@@ -125,23 +125,17 @@ export default function DrugsPage() {
 
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Manager";
-      await saveDrug(
-        { uid: user.uid, name: actorName },
-        {
-          id: editing?.id,
-          name,
-          genericName,
-          category,
-          barcode,
-          form,
-          unit,
-          priceCents,
-          reorderLevel: reorder,
-        },
-      );
+      await saveDrug({
+        id: editing?.id,
+        name,
+        genericName,
+        category,
+        barcode,
+        form,
+        unit,
+        priceCents,
+        reorderLevel: reorder,
+      });
       setModalOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save medicine.");
@@ -151,13 +145,10 @@ export default function DrugsPage() {
   }
 
   async function confirmDelete() {
-    if (!user || !deleteTarget) return;
+    if (!isAuthorized || !deleteTarget) return;
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Manager";
-      await removeDrug({ uid: user.uid, name: actorName }, deleteTarget);
+      await removeDrug(deleteTarget);
       setDeleteTarget(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete drug.");

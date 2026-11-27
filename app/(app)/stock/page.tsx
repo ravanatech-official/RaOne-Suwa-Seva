@@ -3,11 +3,6 @@
 import { useMemo, useState } from "react";
 import { Plus, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
-import {
-  receiveStockBatch,
-  removeStockBatch,
-  toggleStockQuarantine,
-} from "@/lib/firestore-service";
 import { formatMoney, toCents } from "@/lib/money";
 import { FIELD_LIMITS, StockBatchRecord } from "@/lib/pharmacy-types";
 import {
@@ -34,8 +29,17 @@ function getBatchStatus(b: StockBatchRecord, nowMs: number, soonMs: number) {
 }
 
 export default function StockPage() {
-  const { user, profile, isManager, stocks, drugs, suppliers, settings } =
-    usePharmacy();
+  const {
+    isAuthorized,
+    isManager,
+    stocks,
+    drugs,
+    suppliers,
+    settings,
+    receiveStockBatch,
+    toggleStockQuarantine,
+    removeStockBatch,
+  } = usePharmacy();
 
   const [nowMs] = useState(() => Date.now());
   const [filter, setFilter] = useState<
@@ -77,7 +81,7 @@ export default function StockPage() {
 
   async function handleReceive(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!isAuthorized) return;
     setError(null);
 
     const drug = drugs.find((d) => d.id === drugId);
@@ -115,22 +119,16 @@ export default function StockPage() {
 
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Manager";
-      await receiveStockBatch(
-        { uid: user.uid, name: actorName },
-        {
-          drug,
-          supplier,
-          batchNo,
-          quantity: qty,
-          buyingPriceCents: buyCents,
-          sellingPriceCents: sellCents,
-          expiryDate: exp,
-          syncDrugPrice,
-        },
-      );
+      await receiveStockBatch({
+        drug,
+        supplier,
+        batchNo,
+        quantity: qty,
+        buyingPriceCents: buyCents,
+        sellingPriceCents: sellCents,
+        expiryDate: exp,
+        syncDrugPrice,
+      });
       setModalOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not receive batch.");
@@ -140,21 +138,15 @@ export default function StockPage() {
   }
 
   async function handleQuarantine(b: StockBatchRecord) {
-    if (!user) return;
-    const actorName = profile
-      ? `${profile.firstName} ${profile.lastName}`
-      : user.email || "Manager";
-    await toggleStockQuarantine({ uid: user.uid, name: actorName }, b);
+    if (!isAuthorized) return;
+    await toggleStockQuarantine(b);
   }
 
   async function handleDelete() {
-    if (!user || !deleteTarget) return;
+    if (!isAuthorized || !deleteTarget) return;
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Manager";
-      await removeStockBatch({ uid: user.uid, name: actorName }, deleteTarget);
+      await removeStockBatch(deleteTarget);
       setDeleteTarget(null);
     } finally {
       setPending(false);

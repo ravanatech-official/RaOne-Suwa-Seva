@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import { Edit3, Plus, Search, Trash2 } from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
-import { removeSupplier, saveSupplier } from "@/lib/firestore-service";
 import { FIELD_LIMITS, SupplierRecord } from "@/lib/pharmacy-types";
 import {
   Button,
@@ -20,7 +19,8 @@ import {
 } from "@/components/ui";
 
 function SuppliersView() {
-  const { user, profile, suppliers, stocks } = usePharmacy();
+  const { isAuthorized, suppliers, stocks, saveSupplier, removeSupplier } =
+    usePharmacy();
   const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SupplierRecord | null>(null);
@@ -77,17 +77,11 @@ function SuppliersView() {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!isAuthorized) return;
     setError(null);
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Manager";
-      await saveSupplier(
-        { uid: user.uid, name: actorName },
-        { id: editing?.id, name, phone, email, location, address },
-      );
+      await saveSupplier({ id: editing?.id, name, phone, email, location, address });
       setModalOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save supplier.");
@@ -97,17 +91,10 @@ function SuppliersView() {
   }
 
   async function confirmDelete() {
-    if (!user || !deleteTarget) return;
+    if (!isAuthorized || !deleteTarget) return;
     setPending(true);
     try {
-      const actorName = profile
-        ? `${profile.firstName} ${profile.lastName}`
-        : user.email || "Manager";
-      await removeSupplier(
-        { uid: user.uid, name: actorName },
-        deleteTarget,
-        batchCounts.get(deleteTarget.id) ?? 0,
-      );
+      await removeSupplier(deleteTarget, batchCounts.get(deleteTarget.id) ?? 0);
       setDeleteTarget(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete supplier.");
