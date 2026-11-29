@@ -1,11 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Banknote, FileSpreadsheet, Plus } from "lucide-react";
+import { Banknote, Eraser, FileSpreadsheet, Plus, ShieldAlert } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
+import { PiiWatermarkBadge } from "@/components/security-overlays";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { DebtorRecord, FIELD_LIMITS } from "@/lib/pharmacy-types";
+import { checkDebtorCreditHold } from "@/lib/pos-governance";
 import {
   Button,
   Card,
@@ -23,11 +25,13 @@ import {
 export default function DebtorsPage() {
   const {
     isAuthorized,
+    isManager,
     debtors,
     drugsWithStock,
     settings,
     createCreditDebtor,
     recordDebtorRepayment,
+    anonymizeDebtorPii,
     recordCsvExport,
   } = usePharmacy();
   const sellableDrugs = useMemo(
@@ -55,6 +59,23 @@ export default function DebtorsPage() {
   const [repayAmount, setRepayAmount] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+
+  const selectedAddDrug = useMemo(
+    () => sellableDrugs.find((d) => d.id === drugId) ?? null,
+    [sellableDrugs, drugId],
+  );
+
+  const creditHoldPreview = useMemo(() => {
+    if (!phone.trim() || !selectedAddDrug) return null;
+    const qty = Math.max(1, Number(quantity) || 1);
+    const depCents = Math.max(0, Math.round((Number(deposit) || 0) * 100));
+    const projectedCredit = Math.max(0, selectedAddDrug.price * qty - depCents);
+    return checkDebtorCreditHold({
+      phone,
+      newCreditCents: projectedCredit,
+      debtors,
+    });
+  }, [phone, selectedAddDrug, quantity, deposit, debtors]);
 
   function openAdd() {
     setDrugId(sellableDrugs[0]?.id ?? "");
@@ -89,6 +110,11 @@ export default function DebtorsPage() {
       depositCents = toCents(deposit || "0");
     } catch {
       setError("Enter a valid deposit amount.");
+      return;
+    }
+
+    if (creditHoldPreview?.blocked && !isManager) {
+      setError(creditHoldPreview.reason || "Credit hold active for this customer.");
       return;
     }
 
@@ -178,7 +204,8 @@ export default function DebtorsPage() {
         title="Debtors & Credit Ledger"
         subtitle={`${active.length} active · ${formatMoney(totalOutstanding, settings.currency)} outstanding`}
         action={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <PiiWatermarkBadge />
             <Button
               type="button"
               variant="secondary"
@@ -210,7 +237,7 @@ export default function DebtorsPage() {
                 <Th>Medicine</Th>
                 <Th>Owed</Th>
                 <Th>Paid</Th>
-                <Th>Balance</Th>
+                <Th>Balance / Limit</Th>
                 <Th>Due Date</Th>
                 <Th className="text-right">Action</Th>
               </tr>
@@ -219,6 +246,11 @@ export default function DebtorsPage() {
               {active.map((d) => {
                 const balance = d.amountOwed - d.deposit;
                 const overdue = d.dueDate && d.dueDate.getTime() < nowMs;
+                const hold = checkDebtorCreditHold({
+                  phone: d.phone,
+                  newCreditCents: 0,
+                  debtors,
+                });
                 return (
                   <tr key={d.id} className="hover:bg-[#0b254b]/60">
                     <Td>
@@ -234,8 +266,14 @@ export default function DebtorsPage() {
                     <Td className="font-mono text-xs tabular-nums">
                       {formatMoney(d.deposit, settings.currency)}
                     </Td>
-                    <Td className="font-mono text-xs font-semibold text-rose-300 tabular-nums">
-                      {formatMoney(balance, settings.currency)}
+                    <Td className="font-mono text-xs tabular-nums">
+                      <p className="font-semibold text-rose-300">
+                        {formatMoney(balance, settings.currency)}
+                      </p>
+                      <p className="text-[10px] text-sky-300/70">
+                        Limit {formatMoney(hold.creditLimitCents, settings.currency)}
+                        {hold.blocked ? " · HOLD" : ""}
+                      </p>
                     </Td>
                     <Td className="text-xs tabular-nums">
                       {d.dueDate ? (
@@ -281,23 +319,45 @@ export default function DebtorsPage() {
                 <Th>Medicine</Th>
                 <Th>Total Paid</Th>
                 <Th>Status</Th>
+                {isManager && <Th className="text-right">Privacy (GDPR/Erase)</Th>}
               </tr>
             </thead>
             <tbody>
-              {settled.map((d) => (
-                <tr key={d.id}>
-                  <Td className="font-medium text-sky-50">{d.name}</Td>
-                  <Td className="text-xs text-sky-200/80">
-                    {d.drugName} x{d.quantity}
-                  </Td>
-                  <Td className="font-mono text-xs tabular-nums">
-                    {formatMoney(d.amountOwed, settings.currency)}
-                  </Td>
-                  <Td>
-                    <StatusText tone="success">Settled</StatusText>
-                  </Td>
-                </tr>
-              ))}
+              {settled.map((d) => {
+                const alreadyErased = d.name.startsWith("ERASED_PATIENT_");
+                return (
+                  <tr key={d.id}>
+                    <Td className="font-medium text-sky-50">{d.name}</Td>
+                    <Td className="text-xs text-sky-200/80">
+                      {d.drugName} x{d.quantity}
+                    </Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {formatMoney(d.amountOwed, settings.currency)}
+                    </Td>
+                    <Td>
+                      <StatusText tone="success">Settled</StatusText>
+                    </Td>
+                    {isManager && (
+                      <Td className="text-right">
+                        {alreadyErased ? (
+                          <span className="font-mono text-[11px] text-sky-400/70">
+                            PII Anonymized
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void anonymizeDebtorPii(d.id, d.name)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/15"
+                          >
+                            <Eraser className="h-3.5 w-3.5" />
+                            Anonymize PII
+                          </button>
+                        )}
+                      </Td>
+                    )}
+                  </tr>
+                );
+              })}
             </tbody>
           </Table>
         </Card>
@@ -325,6 +385,15 @@ export default function DebtorsPage() {
               required
             />
           </div>
+          {creditHoldPreview?.blocked && (
+            <div className="flex items-start gap-2 rounded-lg border border-rose-400/45 bg-rose-500/15 px-3 py-2 text-xs text-rose-100">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
+              <span>
+                {creditHoldPreview.reason}
+                {isManager ? " (Manager override active)" : ""}
+              </span>
+            </div>
+          )}
           <Select
             label="Medicine"
             value={drugId}

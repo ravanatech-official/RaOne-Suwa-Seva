@@ -64,12 +64,13 @@ service cloud.firestore {
 
     function isValidSupplier(data) {
       return data.keys().hasAll(['name', 'phone', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'phone', 'email', 'address', 'location', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'email', 'address', 'location', 'creditTermDays', 'createdBy', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
         && (!('address' in data) || (data.address is string && data.address.size() <= 240))
         && (!('location' in data) || (data.location is string && data.location.size() <= 120))
+        && (!('creditTermDays' in data) || (data.creditTermDays is int && data.creditTermDays >= 0 && data.creditTermDays <= 365))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -77,7 +78,7 @@ service cloud.firestore {
 
     function isValidDrug(data) {
       return data.keys().hasAll(['name', 'form', 'unit', 'price', 'reorderLevel', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'genericName', 'category', 'barcode', 'form', 'unit', 'price', 'reorderLevel', 'isControlled', 'scheduleClass', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'genericName', 'category', 'barcode', 'form', 'unit', 'price', 'reorderLevel', 'isControlled', 'scheduleClass', 'ceilingPriceCents', 'vatExempt', 'taxRatePct', 'packSize', 'subUnitName', 'maxDailyDoseMg', 'pregnancyCategory', 'renalAdjustEgfr', 'isColdChain', 'abcClass', 'vedClass', 'genericGroup', 'createdBy', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
         && (!('genericName' in data) || (data.genericName is string && data.genericName.size() <= 140))
         && (!('category' in data) || (data.category is string && data.category.size() <= 64))
@@ -88,6 +89,18 @@ service cloud.firestore {
         && data.reorderLevel is int && data.reorderLevel >= 0 && data.reorderLevel <= 100000
         && (!('isControlled' in data) || data.isControlled is bool)
         && (!('scheduleClass' in data) || (data.scheduleClass == 'OTC' || data.scheduleClass == 'PRESCRIPTION' || data.scheduleClass == 'CONTROLLED_S2' || data.scheduleClass == 'NARCOTIC_S3'))
+        && (!('ceilingPriceCents' in data) || (data.ceilingPriceCents is int && data.ceilingPriceCents >= 0 && data.ceilingPriceCents <= 1000000000))
+        && (!('vatExempt' in data) || data.vatExempt is bool)
+        && (!('taxRatePct' in data) || (data.taxRatePct is number && data.taxRatePct >= 0 && data.taxRatePct <= 100))
+        && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
+        && (!('subUnitName' in data) || (data.subUnitName is string && data.subUnitName.size() <= 24))
+        && (!('maxDailyDoseMg' in data) || (data.maxDailyDoseMg is int && data.maxDailyDoseMg >= 0 && data.maxDailyDoseMg <= 1000000))
+        && (!('pregnancyCategory' in data) || (data.pregnancyCategory == 'A' || data.pregnancyCategory == 'B' || data.pregnancyCategory == 'C' || data.pregnancyCategory == 'D' || data.pregnancyCategory == 'X'))
+        && (!('renalAdjustEgfr' in data) || (data.renalAdjustEgfr is int && data.renalAdjustEgfr >= 0 && data.renalAdjustEgfr <= 200))
+        && (!('isColdChain' in data) || data.isColdChain is bool)
+        && (!('abcClass' in data) || (data.abcClass == 'A' || data.abcClass == 'B' || data.abcClass == 'C'))
+        && (!('vedClass' in data) || (data.vedClass == 'V' || data.vedClass == 'E' || data.vedClass == 'D'))
+        && (!('genericGroup' in data) || (data.genericGroup is string && data.genericGroup.size() <= 64))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -95,7 +108,7 @@ service cloud.firestore {
 
     function isValidStock(data) {
       return data.keys().hasAll(['drugId', 'drugName', 'supplierId', 'supplierName', 'quantity', 'remaining', 'buyingPrice', 'sellingPrice', 'expiryDate', 'quarantined', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['drugId', 'drugName', 'supplierId', 'supplierName', 'batchNo', 'branchId', 'quantity', 'remaining', 'buyingPrice', 'sellingPrice', 'expiryDate', 'quarantined', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['drugId', 'drugName', 'supplierId', 'supplierName', 'batchNo', 'branchId', 'quantity', 'remaining', 'buyingPrice', 'sellingPrice', 'mrpCents', 'tempMinC', 'tempMaxC', 'lastTempC', 'lastTempAt', 'isConsignment', 'expiryDate', 'quarantined', 'createdBy', 'createdAt', 'updatedAt'])
         && isValidId(data.drugId)
         && data.drugName is string && data.drugName.size() >= 1 && data.drugName.size() <= 140
         && isValidId(data.supplierId)
@@ -106,6 +119,12 @@ service cloud.firestore {
         && data.remaining is int && data.remaining >= 0 && data.remaining <= data.quantity
         && data.buyingPrice is int && data.buyingPrice >= 0 && data.buyingPrice <= 1000000000
         && data.sellingPrice is int && data.sellingPrice > 0 && data.sellingPrice <= 1000000000
+        && (!('mrpCents' in data) || (data.mrpCents is int && data.mrpCents >= 0 && data.mrpCents <= 1000000000))
+        && (!('tempMinC' in data) || (data.tempMinC is number && data.tempMinC >= -80 && data.tempMinC <= 50))
+        && (!('tempMaxC' in data) || (data.tempMaxC is number && data.tempMaxC >= -80 && data.tempMaxC <= 50))
+        && (!('lastTempC' in data) || (data.lastTempC is number && data.lastTempC >= -80 && data.lastTempC <= 60))
+        && (!('lastTempAt' in data) || data.lastTempAt is timestamp)
+        && (!('isConsignment' in data) || data.isConsignment is bool)
         && data.expiryDate is timestamp
         && data.quarantined is bool
         && isValidId(data.createdBy)
@@ -115,7 +134,7 @@ service cloud.firestore {
 
     function isValidSale(data) {
       return data.keys().hasAll(['serial', 'total', 'paid', 'discount', 'balance', 'paymentMethod', 'itemCount', 'soldBy', 'soldByName', 'createdAt'])
-        && data.keys().hasOnly(['serial', 'total', 'paid', 'discount', 'balance', 'paymentMethod', 'customerName', 'branchId', 'loyaltyPhone', 'loyaltyPointsEarned', 'loyaltyPointsRedeemed', 'insuranceProvider', 'insurancePolicyNo', 'insuranceClaimCents', 'itemCount', 'soldBy', 'soldByName', 'createdAt'])
+        && data.keys().hasOnly(['serial', 'total', 'paid', 'discount', 'balance', 'paymentMethod', 'customerName', 'branchId', 'loyaltyPhone', 'loyaltyPointsEarned', 'loyaltyPointsRedeemed', 'insuranceProvider', 'insurancePolicyNo', 'insuranceClaimCents', 'idempotencyKey', 'splitTendersJson', 'opdFeeCents', 'vatCents', 'cogsCents', 'mdrFeeCents', 'hmacSignature', 'voided', 'itemCount', 'soldBy', 'soldByName', 'createdAt'])
         && data.serial is string && data.serial.size() >= 1 && data.serial.size() <= 48
         && data.total is int && data.total >= 0 && data.total <= 1000000000
         && data.paid is int && data.paid >= 0 && data.paid <= 1000000000
@@ -131,6 +150,14 @@ service cloud.firestore {
         && (!('insuranceProvider' in data) || (data.insuranceProvider is string && data.insuranceProvider.size() <= 100))
         && (!('insurancePolicyNo' in data) || (data.insurancePolicyNo is string && data.insurancePolicyNo.size() <= 64))
         && (!('insuranceClaimCents' in data) || (data.insuranceClaimCents is int && data.insuranceClaimCents >= 0 && data.insuranceClaimCents <= 1000000000))
+        && (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128))
+        && (!('splitTendersJson' in data) || (data.splitTendersJson is string && data.splitTendersJson.size() <= 600))
+        && (!('opdFeeCents' in data) || (data.opdFeeCents is int && data.opdFeeCents >= 0 && data.opdFeeCents <= 1000000000))
+        && (!('vatCents' in data) || (data.vatCents is int && data.vatCents >= 0 && data.vatCents <= 1000000000))
+        && (!('cogsCents' in data) || (data.cogsCents is int && data.cogsCents >= 0 && data.cogsCents <= 1000000000))
+        && (!('mdrFeeCents' in data) || (data.mdrFeeCents is int && data.mdrFeeCents >= 0 && data.mdrFeeCents <= 1000000000))
+        && (!('hmacSignature' in data) || (data.hmacSignature is string && data.hmacSignature.size() <= 128))
+        && (!('voided' in data) || data.voided is bool)
         && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100
         && isValidId(data.soldBy)
         && data.soldByName is string && data.soldByName.size() >= 1 && data.soldByName.size() <= 120
@@ -149,7 +176,7 @@ service cloud.firestore {
 
     function isValidDebtor(data) {
       return data.keys().hasAll(['name', 'phone', 'drugId', 'drugName', 'quantity', 'amountOwed', 'deposit', 'settled', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'phone', 'drugId', 'drugName', 'quantity', 'amountOwed', 'deposit', 'settled', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'phone', 'drugId', 'drugName', 'quantity', 'amountOwed', 'deposit', 'settled', 'creditLimitCents', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
         && isValidId(data.drugId)
@@ -159,6 +186,7 @@ service cloud.firestore {
         && data.deposit is int && data.deposit >= 0 && data.deposit <= data.amountOwed
         && data.settled is bool
         && data.settled == (data.deposit >= data.amountOwed)
+        && (!('creditLimitCents' in data) || (data.creditLimitCents is int && data.creditLimitCents >= 0 && data.creditLimitCents <= 1000000000))
         && (!('dueDate' in data) || data.dueDate is timestamp)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -182,7 +210,7 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasAll(['companyName', 'appName', 'currency', 'branchName', 'lowStockThreshold', 'expiryAlertDays', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['companyName', 'appName', 'currency', 'branchName', 'lowStockThreshold', 'expiryAlertDays', 'idleTimeoutMinutes', 'maxDiscountPct', 'requireStepUpForSensitive', 'webhookUrl', 'loyaltyEarnRate', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['companyName', 'appName', 'currency', 'branchName', 'lowStockThreshold', 'expiryAlertDays', 'idleTimeoutMinutes', 'maxDiscountPct', 'requireStepUpForSensitive', 'webhookUrl', 'loyaltyEarnRate', 'minMarginFloorPct', 'safeDropThresholdCents', 'enableAutoBlurPrivacy', 'dailyReadBudgetLimit', 'vatRatePct', 'mdrRatePct', 'canaryFlags', 'whitelistedTerminals', 'closedThroughMonth', 'updatedBy', 'updatedAt'])
         && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 80
         && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80
         && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 8
@@ -194,6 +222,15 @@ service cloud.firestore {
         && (!('requireStepUpForSensitive' in data) || data.requireStepUpForSensitive is bool)
         && (!('webhookUrl' in data) || (data.webhookUrl is string && data.webhookUrl.size() <= 240))
         && (!('loyaltyEarnRate' in data) || (data.loyaltyEarnRate is int && data.loyaltyEarnRate >= 0 && data.loyaltyEarnRate <= 100))
+        && (!('minMarginFloorPct' in data) || (data.minMarginFloorPct is number && data.minMarginFloorPct >= 0 && data.minMarginFloorPct <= 100))
+        && (!('safeDropThresholdCents' in data) || (data.safeDropThresholdCents is int && data.safeDropThresholdCents >= 0 && data.safeDropThresholdCents <= 1000000000))
+        && (!('enableAutoBlurPrivacy' in data) || data.enableAutoBlurPrivacy is bool)
+        && (!('dailyReadBudgetLimit' in data) || (data.dailyReadBudgetLimit is int && data.dailyReadBudgetLimit >= 1000 && data.dailyReadBudgetLimit <= 1000000))
+        && (!('vatRatePct' in data) || (data.vatRatePct is number && data.vatRatePct >= 0 && data.vatRatePct <= 100))
+        && (!('mdrRatePct' in data) || (data.mdrRatePct is number && data.mdrRatePct >= 0 && data.mdrRatePct <= 50))
+        && (!('canaryFlags' in data) || (data.canaryFlags is string && data.canaryFlags.size() <= 300))
+        && (!('whitelistedTerminals' in data) || (data.whitelistedTerminals is string && data.whitelistedTerminals.size() <= 300))
+        && (!('closedThroughMonth' in data) || (data.closedThroughMonth is string && data.closedThroughMonth.size() <= 16))
         && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
@@ -284,7 +321,7 @@ service cloud.firestore {
 
     function isValidShift(data) {
       return data.keys().hasAll(['cashierUid', 'cashierName', 'openingFloatCents', 'expectedCashCents', 'status', 'openedAt'])
-        && data.keys().hasOnly(['branchId', 'cashierUid', 'cashierName', 'openingFloatCents', 'expectedCashCents', 'actualCashCents', 'varianceCents', 'status', 'notes', 'managerApprovedBy', 'openedAt', 'closedAt'])
+        && data.keys().hasOnly(['branchId', 'cashierUid', 'cashierName', 'openingFloatCents', 'expectedCashCents', 'actualCashCents', 'varianceCents', 'noSaleOpens', 'safeDropTotalCents', 'coldChainVerified', 'pharmacistLicenseNo', 'status', 'notes', 'managerApprovedBy', 'openedAt', 'closedAt'])
         && (!('branchId' in data) || isValidId(data.branchId))
         && isValidId(data.cashierUid)
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
@@ -292,6 +329,10 @@ service cloud.firestore {
         && data.expectedCashCents is int && data.expectedCashCents >= 0 && data.expectedCashCents <= 1000000000
         && (!('actualCashCents' in data) || (data.actualCashCents is int && data.actualCashCents >= 0 && data.actualCashCents <= 1000000000))
         && (!('varianceCents' in data) || data.varianceCents is int)
+        && (!('noSaleOpens' in data) || (data.noSaleOpens is int && data.noSaleOpens >= 0 && data.noSaleOpens <= 10000))
+        && (!('safeDropTotalCents' in data) || (data.safeDropTotalCents is int && data.safeDropTotalCents >= 0 && data.safeDropTotalCents <= 1000000000))
+        && (!('coldChainVerified' in data) || data.coldChainVerified is bool)
+        && (!('pharmacistLicenseNo' in data) || (data.pharmacistLicenseNo is string && data.pharmacistLicenseNo.size() <= 64))
         && (data.status == 'OPEN' || data.status == 'CLOSED' || data.status == 'APPROVED')
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
         && (!('managerApprovedBy' in data) || (data.managerApprovedBy is string && data.managerApprovedBy.size() <= 120))
@@ -301,12 +342,14 @@ service cloud.firestore {
 
     function isValidLoyaltyCustomer(data) {
       return data.keys().hasAll(['phone', 'name', 'points', 'lifetimeSpendCents', 'visits', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['phone', 'name', 'points', 'lifetimeSpendCents', 'visits', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['phone', 'name', 'points', 'lifetimeSpendCents', 'visits', 'tierOverride', 'pointsExpiresAt', 'createdBy', 'createdAt', 'updatedAt'])
         && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 40
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.points is int && data.points >= 0 && data.points <= 10000000
         && data.lifetimeSpendCents is int && data.lifetimeSpendCents >= 0 && data.lifetimeSpendCents <= 1000000000
         && data.visits is int && data.visits >= 0 && data.visits <= 1000000
+        && (!('tierOverride' in data) || (data.tierOverride == 'SILVER' || data.tierOverride == 'GOLD' || data.tierOverride == 'PLATINUM'))
+        && (!('pointsExpiresAt' in data) || data.pointsExpiresAt is timestamp)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -340,6 +383,77 @@ service cloud.firestore {
         && isValidId(data.createdBy)
         && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
         && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidColdChainLog(data) {
+      return data.keys().hasAll(['unitName', 'tempCelsius', 'inRange', 'excursionBatchesFlagged', 'recordedBy', 'recordedByName', 'createdAt'])
+        && data.keys().hasOnly(['unitName', 'tempCelsius', 'inRange', 'excursionBatchesFlagged', 'notes', 'recordedBy', 'recordedByName', 'createdAt'])
+        && data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 80
+        && data.tempCelsius is number && data.tempCelsius >= -80 && data.tempCelsius <= 60
+        && data.inRange is bool
+        && data.excursionBatchesFlagged is int && data.excursionBatchesFlagged >= 0 && data.excursionBatchesFlagged <= 10000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.recordedBy)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPettyExpense(data) {
+      return data.keys().hasAll(['category', 'description', 'amountCents', 'recordedBy', 'recordedByName', 'createdAt'])
+        && data.keys().hasOnly(['category', 'description', 'amountCents', 'voucherRef', 'branchId', 'recordedBy', 'recordedByName', 'createdAt'])
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
+        && data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000
+        && (!('voucherRef' in data) || (data.voucherRef is string && data.voucherRef.size() <= 64))
+        && (!('branchId' in data) || isValidId(data.branchId))
+        && isValidId(data.recordedBy)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNarcoticWastage(data) {
+      return data.keys().hasAll(['drugId', 'drugName', 'quantity', 'reason', 'witnessName', 'witnessRegNo', 'recordedBy', 'recordedByName', 'createdAt'])
+        && data.keys().hasOnly(['drugId', 'drugName', 'batchNo', 'quantity', 'reason', 'witnessName', 'witnessRegNo', 'recordedBy', 'recordedByName', 'createdAt'])
+        && isValidId(data.drugId)
+        && data.drugName is string && data.drugName.size() >= 1 && data.drugName.size() <= 140
+        && (!('batchNo' in data) || (data.batchNo is string && data.batchNo.size() <= 64))
+        && data.quantity is int && data.quantity > 0 && data.quantity <= 100000
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
+        && data.witnessName is string && data.witnessName.size() >= 1 && data.witnessName.size() <= 120
+        && data.witnessRegNo is string && data.witnessRegNo.size() >= 1 && data.witnessRegNo.size() <= 64
+        && isValidId(data.recordedBy)
+        && data.recordedByName is string && data.recordedByName.size() >= 1 && data.recordedByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPatientFamily(data) {
+      return data.keys().hasAll(['householdName', 'primaryPhone', 'membersSummary', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['householdName', 'primaryPhone', 'membersSummary', 'sharedAllergies', 'chronicConditions', 'adherenceScore', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.householdName is string && data.householdName.size() >= 1 && data.householdName.size() <= 120
+        && data.primaryPhone is string && data.primaryPhone.size() >= 1 && data.primaryPhone.size() <= 40
+        && data.membersSummary is string && data.membersSummary.size() >= 1 && data.membersSummary.size() <= 400
+        && (!('sharedAllergies' in data) || (data.sharedAllergies is string && data.sharedAllergies.size() <= 300))
+        && (!('chronicConditions' in data) || (data.chronicConditions is string && data.chronicConditions.size() <= 300))
+        && (!('adherenceScore' in data) || (data.adherenceScore is int && data.adherenceScore >= 0 && data.adherenceScore <= 100))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDelivery(data) {
+      return data.keys().hasAll(['saleSerial', 'patientName', 'patientPhone', 'address', 'riderName', 'otpCode', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['saleSerial', 'patientName', 'patientPhone', 'address', 'riderName', 'otpCode', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.saleSerial is string && data.saleSerial.size() >= 1 && data.saleSerial.size() <= 48
+        && data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 120
+        && data.patientPhone is string && data.patientPhone.size() >= 1 && data.patientPhone.size() <= 40
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 240
+        && data.riderName is string && data.riderName.size() >= 1 && data.riderName.size() <= 120
+        && data.otpCode is string && data.otpCode.size() >= 4 && data.otpCode.size() <= 12
+        && (data.status == 'PENDING' || data.status == 'DISPATCHED' || data.status == 'DELIVERED' || data.status == 'CANCELLED')
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -395,7 +509,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'location', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'location', 'creditTermDays', 'updatedAt']);
       allow delete: if isValidId(supplierId) && isAdmin();
     }
 
@@ -415,7 +529,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'genericName', 'category', 'barcode', 'form', 'unit', 'price', 'reorderLevel', 'isControlled', 'scheduleClass', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'genericName', 'category', 'barcode', 'form', 'unit', 'price', 'reorderLevel', 'isControlled', 'scheduleClass', 'ceilingPriceCents', 'vatExempt', 'taxRatePct', 'packSize', 'subUnitName', 'maxDailyDoseMg', 'pregnancyCategory', 'renalAdjustEgfr', 'isColdChain', 'abcClass', 'vedClass', 'genericGroup', 'updatedAt']);
       allow delete: if isValidId(drugId) && isAdmin();
     }
 
@@ -717,6 +831,81 @@ service cloud.firestore {
         && (incoming().status == 'APPROVED' || incoming().status == 'DISMISSED')
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByName', 'updatedAt']);
       allow delete: if isValidId(proposalId) && isAdmin();
+    }
+
+    // Cold-Chain Temperature Logs (Append-only for active staff)
+    match /coldChainLogs/{logId} {
+      allow get: if isValidId(logId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner();
+      allow create: if isValidId(logId)
+        && isStaffOrOwner()
+        && isValidColdChainLog(incoming())
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Petty Cash & Expenses (Append-only for active staff; Manager can delete invalid test entries)
+    match /pettyExpenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner();
+      allow create: if isValidId(expenseId)
+        && isStaffOrOwner()
+        && isValidPettyExpense(incoming())
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(expenseId) && isAdmin();
+    }
+
+    // Dual-Witness Narcotic Wastage Log (Strictly append-only)
+    match /narcoticWastage/{entryId} {
+      allow get: if isValidId(entryId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner();
+      allow create: if isValidId(entryId)
+        && isStaffOrOwner()
+        && isValidNarcoticWastage(incoming())
+        && incoming().recordedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Patient Family Profiles
+    match /patientFamilies/{familyId} {
+      allow get: if isValidId(familyId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner();
+      allow create: if isValidId(familyId)
+        && isStaffOrOwner()
+        && isValidPatientFamily(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(familyId)
+        && isStaffOrOwner()
+        && isValidPatientFamily(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(familyId) && isAdmin();
+    }
+
+    // Home Delivery Rider Dispatches & OTP Verification
+    match /deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && isStaffOrOwner();
+      allow list: if isStaffOrOwner();
+      allow create: if isValidId(deliveryId)
+        && isStaffOrOwner()
+        && isValidDelivery(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(deliveryId)
+        && isStaffOrOwner()
+        && isValidDelivery(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(deliveryId) && isAdmin();
     }
   }
 }

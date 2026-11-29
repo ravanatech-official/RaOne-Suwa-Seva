@@ -1,7 +1,7 @@
 import { Type } from "@google/genai";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { redactPiiText } from "@/lib/ai-sanitizer";
+import { auditZeroPiiCompliance, redactPiiText } from "@/lib/ai-sanitizer";
 import { extractBearerToken, verifyFirebaseIdToken } from "@/lib/firebase-auth-verify";
 import {
   AI_MODELS,
@@ -93,6 +93,14 @@ export async function POST(req: NextRequest) {
       recommendedAction: redactPiiText(p.recommendedAction, 200),
     })),
   };
+
+  const piiAudit = auditZeroPiiCompliance(JSON.stringify(sanitizedDigest));
+  if (!piiAudit.clean) {
+    return Response.json(
+      { error: `Zero-PII policy blocked outbound telemetry (${piiAudit.violations.join(", ")})` },
+      { status: 400, headers: HEADERS },
+    );
+  }
 
   const langLabel =
     parsed.data.language === "si"

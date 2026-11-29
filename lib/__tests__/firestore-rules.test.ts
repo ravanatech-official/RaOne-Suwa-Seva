@@ -51,6 +51,11 @@ describe("firestore.rules security invariants", () => {
       "loyaltyCustomers",
       "sessions",
       "aiProposals",
+      "coldChainLogs",
+      "pettyExpenses",
+      "narcoticWastage",
+      "patientFamilies",
+      "deliveries",
     ];
     for (const col of expectedCollections) {
       expect(rules).toContain(`match /${col}/`);
@@ -68,10 +73,12 @@ describe("firestore.rules security invariants", () => {
     expect(rules).toContain("affectedKeys().hasOnly(");
   });
 
-  it("enforces append-only immutability on auditEvents, controlledRegister, and returns", () => {
+  it("enforces append-only immutability on auditEvents, controlledRegister, returns, coldChainLogs, and narcoticWastage", () => {
     expect(rules).toMatch(/match \/auditEvents\/\{eventId\}[\s\S]*allow update, delete: if false;/);
     expect(rules).toMatch(/match \/controlledRegister\/\{entryId\}[\s\S]*allow update, delete: if false;/);
     expect(rules).toMatch(/match \/returns\/\{returnId\}[\s\S]*allow update, delete: if false;/);
+    expect(rules).toMatch(/match \/coldChainLogs\/\{logId\}[\s\S]*allow update, delete: if false;/);
+    expect(rules).toMatch(/match \/narcoticWastage\/\{entryId\}[\s\S]*allow update, delete: if false;/);
   });
 
   it("enforces session revocation controls and unprivileged list protection", () => {

@@ -1,16 +1,36 @@
 "use client";
 
-import { useState } from "react";
-import { KeyRound, Lock, LogOut, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Eye, KeyRound, Lock, LogOut, ShieldAlert, ShieldCheck } from "lucide-react";
 import { sha256HexSync } from "@/lib/crypto-audit";
+import { buildPiiWatermarkStamp, getBrowserTerminalId } from "@/lib/security-forensics";
 import { usePharmacy } from "./firebase-provider";
 import { Button, Card, DialogModal, Input } from "./ui";
 
+export function PiiWatermarkBadge() {
+  const { profile, isDemo } = usePharmacy();
+  const [terminalId] = useState(() => getBrowserTerminalId());
+  const actorName = profile ? `${profile.firstName} ${profile.lastName}` : "Staff";
+  const role = isDemo ? "DEMO" : profile?.role || "STAFF";
+  const stamp = buildPiiWatermarkStamp({ actorName, role, terminalId });
+
+  return (
+    <div
+      data-testid="pii-watermark"
+      className="select-none rounded border border-[#14396b] bg-[#04142b]/90 px-2.5 py-1 font-mono text-[10px] tracking-wider text-sky-300/65"
+    >
+      {stamp}
+    </div>
+  );
+}
+
 export function IdleLockOverlay() {
   const {
+    isAuthorized,
     isLocked,
     sessionRevoked,
     profile,
+    settings,
     isDemo,
     unlockTerminalWithPin,
     resumeUnlockedSession,
@@ -19,8 +39,54 @@ export function IdleLockOverlay() {
 
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [privacyBlurred, setPrivacyBlurred] = useState(false);
+  const lastActivityRef = useRef(0);
 
-  if (!isLocked && !sessionRevoked) return null;
+  useEffect(() => {
+    if (!isAuthorized || isLocked || !settings.enableAutoBlurPrivacy) return;
+    lastActivityRef.current = Date.now();
+    const touch = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener("pointerdown", touch, { passive: true });
+    window.addEventListener("keydown", touch, { passive: true });
+    const timer = setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= 60_000) {
+        setPrivacyBlurred(true);
+      }
+    }, 5_000);
+    return () => {
+      window.removeEventListener("pointerdown", touch);
+      window.removeEventListener("keydown", touch);
+      clearInterval(timer);
+    };
+  }, [isAuthorized, isLocked, settings.enableAutoBlurPrivacy]);
+
+  if (!isLocked && !sessionRevoked) {
+    if (!privacyBlurred || !isAuthorized || !settings.enableAutoBlurPrivacy) return null;
+    return (
+      <div className="fixed inset-0 z-[68] flex items-center justify-center bg-[#020b1a]/80 p-4 backdrop-blur-xl">
+        <Card className="w-full max-w-sm border-brand-400/40 p-6 text-center">
+          <Eye className="mx-auto mb-3 h-7 w-7 text-brand-300" />
+          <h2 className="text-base font-semibold text-sky-50">Auto-Blur Privacy Curtain</h2>
+          <p className="mt-1.5 text-xs text-sky-200/80">
+            Patient clinical &amp; pricing data masked after 60s of counter inactivity.
+          </p>
+          <Button
+            type="button"
+            className="mt-4 w-full"
+            onClick={() => {
+              lastActivityRef.current = Date.now();
+              setPrivacyBlurred(false);
+            }}
+          >
+            <Eye className="h-4 w-4" />
+            Reveal Active Terminal
+          </Button>
+        </Card>
+      </div>
+    );
+  }
 
   const fullName = profile
     ? `${profile.firstName} ${profile.lastName}`

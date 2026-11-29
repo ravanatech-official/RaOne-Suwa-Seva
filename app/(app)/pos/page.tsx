@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Award,
   Barcode,
   Bot,
@@ -14,6 +15,7 @@ import {
   Download,
   FileScan,
   HeartHandshake,
+  KeyRound,
   Languages,
   MessageSquareShare,
   PauseCircle,
@@ -22,18 +24,44 @@ import {
   Printer,
   Search,
   ShieldAlert,
+  ShieldCheck,
   ShoppingCart,
+  Sparkles,
   Trash2,
+  Users,
 } from "lucide-react";
 import { BarcodeScannerModal } from "@/components/barcode-scanner-modal";
 import { usePharmacy, type JarvisCartQueueItem } from "@/components/firebase-provider";
 import { PrescriptionScannerModal } from "@/components/prescription-scanner-modal";
 import { buildDeterministicCounseling } from "@/lib/agent-engine";
 import {
+  buildEscPosReceiptCommands,
+  createHardwareBarcodeListener,
+  dispatchToWebSerialThermalPrinter,
+} from "@/lib/blaze-ops";
+import {
+  calculatePediatricDose,
+  evaluateExtendedPharmacology,
+  formatLasaTallMan,
+  getDrugFoodTimingAdvisories,
+} from "@/lib/clinical-pharmacology";
+import {
   COMMON_ALLERGY_TAGS,
   evaluateClinicalSafety,
   type ParsedBarcode,
 } from "@/lib/clinical-safety";
+import { auth } from "@/lib/firebase";
+import {
+  buildComplexRegimenSchedule,
+  evaluateDeepClinicalMatrix,
+  isExternalUseMedicine,
+} from "@/lib/jarvis-clinical-skills";
+import {
+  buildVisualPictogramLabel,
+  phoneticFuzzySkuSearch,
+  verifyFinalBagVsCart,
+} from "@/lib/jarvis-nlp-ext";
+import { computeMarginSafeMaxDiscount } from "@/lib/jarvis-ops-finance-skills";
 import { formatMoney, fromCents, tryToCents } from "@/lib/money";
 import {
   type AiLanguage,
@@ -42,7 +70,25 @@ import {
   PaymentMethod,
   SaleRecord,
 } from "@/lib/pharmacy-types";
+import {
+  buildRefillReminderMessage,
+  checkDebtorCreditHold,
+  checkMinimumMarginFloor,
+  checkNmraCeilingPrice,
+  checkSafeDropThreshold,
+  computeCardMdrFeeCents,
+  computeCashRoundingVariance,
+  computeTaxVatSummary,
+  createPosIdempotencyKey,
+  findGenericSubstitutes,
+  getBatchSpecificMrpCents,
+  isDuplicateSaleIdempotencyKey,
+  matchFamilyAllergies,
+  splitInsuranceCopay,
+  validateSplitTenders,
+} from "@/lib/pos-governance";
 import { generateThermalReceiptPdf } from "@/lib/receipt-pdf";
+import { computeBasketAffinityPairs } from "@/lib/supply-chain-intelligence";
 import {
   Button,
   Card,
@@ -72,8 +118,14 @@ interface ParkedCart {
 export default function PosPage() {
   const {
     isAuthorized,
+    isDemo,
     drugs,
     drugsWithStock,
+    stocks,
+    sales,
+    debtors,
+    shifts,
+    patientFamilies,
     loyaltyCustomers,
     settings,
     isOnline,
@@ -82,6 +134,7 @@ export default function PosPage() {
     setJarvisOpen,
     completePosSale,
     upsertLoyaltyCustomer,
+    recordNoSaleDrawerOpen,
   } = usePharmacy();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -101,18 +154,34 @@ export default function PosPage() {
   const [counselingLang, setCounselingLang] = useState<AiLanguage>("en");
   const [copiedCounseling, setCopiedCounseling] = useState(false);
 
-  // Payment & Checkout
+  // Payment & Checkout + Split Tender + OPD + Cash Rounding
   const [paid, setPaid] = useState("");
   const [discount, setDiscount] = useState("");
+  const [opdFeeInput, setOpdFeeInput] = useState("");
+  const [roundCash, setRoundCash] = useState(false);
+  const [useSplitTender, setUseSplitTender] = useState(false);
+  const [splitCash, setSplitCash] = useState("");
+  const [splitCard, setSplitCard] = useState("");
+  const [splitDigital, setSplitDigital] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [customerName, setCustomerName] = useState("");
   const [recordDebtor, setRecordDebtor] = useState(false);
   const [debtorPhone, setDebtorPhone] = useState("");
 
-  // Clinical Safety & Allergies
+  // Clinical Safety, Patient Profile & Allergies
   const [selectedAllergies, setSelectedAllergies] = useState<string[]>([]);
   const [customAllergy, setCustomAllergy] = useState("");
   const [clinicalOverrideConfirmed, setClinicalOverrideConfirmed] = useState(false);
+  const [patientAge, setPatientAge] = useState("");
+  const [patientWeightKg, setPatientWeightKg] = useState("");
+  const [patientEgfr, setPatientEgfr] = useState("");
+  const [isPregnant, setIsPregnant] = useState(false);
+  const [isLactating, setIsLactating] = useState(false);
+  const [hepaticImpairment, setHepaticImpairment] = useState(false);
+  const [patientConditions, setPatientConditions] = useState<string[]>([]);
+  const [alcoholOrSmoking, setAlcoholOrSmoking] = useState(false);
+  const [bagScanInput, setBagScanInput] = useState("");
+  const [showRegimenSchedule, setShowRegimenSchedule] = useState(false);
 
   // NMRA Schedule II/III Controlled Compliance
   const [patientIdNo, setPatientIdNo] = useState("");
@@ -130,9 +199,14 @@ export default function PosPage() {
   const [insuranceClaim, setInsuranceClaim] = useState("");
 
   const [error, setError] = useState<string | null>(null);
+  const [drawerNotice, setDrawerNotice] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [receipt, setReceipt] = useState<SaleRecord | null>(null);
+  const [receiptHmac, setReceiptHmac] = useState<string | null>(null);
+  const [receiptVerified, setReceiptVerified] = useState<boolean | null>(null);
+  const [printStatus, setPrintStatus] = useState<string | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
+  const idempotencyKeyRef = useRef<string>(createPosIdempotencyKey());
 
   // Press "/" to focus search / barcode scanner
   useEffect(() => {
@@ -153,18 +227,31 @@ export default function PosPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return sellableDrugs;
-    return sellableDrugs.filter(
+    const direct = sellableDrugs.filter(
       (d) =>
         d.name.toLowerCase().includes(q) ||
         (d.genericName ?? "").toLowerCase().includes(q) ||
         (d.barcode ?? "").toLowerCase().includes(q),
     );
+    if (direct.length > 0) return direct;
+    return phoneticFuzzySkuSearch(q, sellableDrugs);
   }, [sellableDrugs, search]);
 
   const cartDrugRecords = useMemo(() => {
     const ids = new Set(cart.map((c) => c.drugId));
     return drugs.filter((d) => ids.has(d.id));
   }, [cart, drugs]);
+
+  const cartDrugWithStockItems = useMemo(
+    () =>
+      cart
+        .map((c) => {
+          const drug = drugsWithStock.find((d) => d.id === c.drugId);
+          return drug ? { drug, qty: c.qty, unitPriceCents: c.price } : null;
+        })
+        .filter((x): x is { drug: DrugWithLiveStock; qty: number; unitPriceCents: number } => Boolean(x)),
+    [cart, drugsWithStock],
+  );
 
   const controlledInCart = useMemo(
     () =>
@@ -177,12 +264,17 @@ export default function PosPage() {
     [cartDrugRecords],
   );
 
+  const familyMatch = useMemo(
+    () => matchFamilyAllergies(loyaltyPhone || customerName, patientFamilies),
+    [loyaltyPhone, customerName, patientFamilies],
+  );
+
   const allAllergies = useMemo(() => {
     const extra = customAllergy
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    return [...selectedAllergies, ...extra];
+    return [...new Set([...selectedAllergies, ...extra])];
   }, [selectedAllergies, customAllergy]);
 
   const clinicalAlerts = useMemo(
@@ -190,9 +282,90 @@ export default function PosPage() {
     [cartDrugRecords, allAllergies],
   );
 
-  const hasHighClinicalRisk = clinicalAlerts.some(
-    (a) => a.severity === "CRITICAL" || a.severity === "HIGH",
+  const extendedAlerts = useMemo(
+    () =>
+      evaluateExtendedPharmacology({
+        items: cartDrugWithStockItems.map((i) => ({ drug: i.drug, qty: i.qty })),
+        patient: {
+          ageYears: patientAge ? Number(patientAge) : undefined,
+          weightKg: patientWeightKg ? Number(patientWeightKg) : undefined,
+          egfr: patientEgfr ? Number(patientEgfr) : undefined,
+          hepaticImpairment,
+          isPregnant,
+          isLactating,
+          patientKey: loyaltyPhone.trim() || customerName.trim() || undefined,
+          hasPrescriptionRef: Boolean(prescriptionRef.trim()),
+        },
+        recentSales: sales,
+      }),
+    [
+      cartDrugWithStockItems,
+      patientAge,
+      patientWeightKg,
+      patientEgfr,
+      hepaticImpairment,
+      isPregnant,
+      isLactating,
+      loyaltyPhone,
+      customerName,
+      prescriptionRef,
+      sales,
+    ],
   );
+
+  const foodTimingAdvisories = useMemo(
+    () => getDrugFoodTimingAdvisories(cartDrugWithStockItems.map((i) => i.drug)),
+    [cartDrugWithStockItems],
+  );
+
+  const pediatricDoseCalc = useMemo(() => {
+    if (!selected) return null;
+    const w = Number(patientWeightKg);
+    const age = patientAge ? Number(patientAge) : undefined;
+    if ((!Number.isFinite(w) || w <= 0) && (!age || age >= 16)) return null;
+    return calculatePediatricDose({
+      drugName: selected.name,
+      weightKg: Number.isFinite(w) && w > 0 ? w : 18,
+      ageYears: age,
+      mgPer5Ml: selected.form.toLowerCase().includes("syrup") ? 120 : undefined,
+    });
+  }, [selected, patientWeightKg, patientAge]);
+
+  const genericSubstitutes = useMemo(
+    () => (selected ? findGenericSubstitutes(selected, sellableDrugs) : []),
+    [selected, sellableDrugs],
+  );
+
+  const basketAffinities = useMemo(
+    () =>
+      computeBasketAffinityPairs(
+        sales,
+        sellableDrugs,
+        cart.map((c) => c.drugId),
+      ),
+    [sales, sellableDrugs, cart],
+  );
+
+  const deepClinicalAlerts = useMemo(
+    () =>
+      evaluateDeepClinicalMatrix(
+        cartDrugWithStockItems.map((i) => i.drug),
+        {
+          ageYears: patientAge ? Number(patientAge) : undefined,
+          egfr: patientEgfr ? Number(patientEgfr) : undefined,
+          conditions: patientConditions,
+          alcoholOrSmoking,
+        },
+      ),
+    [cartDrugWithStockItems, patientAge, patientEgfr, patientConditions, alcoholOrSmoking],
+  );
+
+  const hasHardClinicalLock =
+    extendedAlerts.some((a) => a.hardLock) || deepClinicalAlerts.some((a) => a.hardLock);
+  const hasHighClinicalRisk =
+    clinicalAlerts.some((a) => a.severity === "CRITICAL" || a.severity === "HIGH") ||
+    extendedAlerts.some((a) => a.severity === "CRITICAL" || a.severity === "WARNING") ||
+    deepClinicalAlerts.some((a) => a.severity === "CRITICAL" || a.severity === "WARNING");
 
   const matchedLoyalty = useMemo(() => {
     const clean = loyaltyPhone.trim();
@@ -200,14 +373,136 @@ export default function PosPage() {
     return loyaltyCustomers.find((c) => c.phone.trim() === clean) ?? null;
   }, [loyaltyCustomers, loyaltyPhone]);
 
-  const total = cart.reduce((s, l) => s + l.price * l.qty, 0);
-  const paidCents = paid ? tryToCents(paid) : 0;
+  const openShift = useMemo(() => shifts.find((s) => s.status === "OPEN"), [shifts]);
+  const safeDropAlert = useMemo(() => {
+    if (!openShift) return null;
+    const todayCash = sales
+      .filter((s) => !s.voided && s.paymentMethod === "CASH" && s.createdAt >= openShift.openedAt)
+      .reduce((sum, s) => sum + s.total, 0);
+    return checkSafeDropThreshold(
+      openShift.openingFloatCents + todayCash,
+      openShift.safeDropTotalCents ?? 0,
+      settings.safeDropThresholdCents ?? 150000,
+    );
+  }, [openShift, sales, settings.safeDropThresholdCents]);
+
+  const itemsSubtotal = cart.reduce((s, l) => s + l.price * l.qty, 0);
+  const opdFeeCentsRaw = opdFeeInput ? tryToCents(opdFeeInput) : 0;
+  const rawTotal = itemsSubtotal + (opdFeeCentsRaw ?? 0);
+  const roundingSummary = useMemo(
+    () =>
+      roundCash && paymentMethod === "CASH" && !useSplitTender
+        ? computeCashRoundingVariance(rawTotal, 100)
+        : { roundedCents: rawTotal, varianceCents: 0 },
+    [roundCash, paymentMethod, useSplitTender, rawTotal],
+  );
+  const total = roundingSummary.roundedCents;
+
   const discountCents = discount ? tryToCents(discount) : 0;
+  const splitCashCents = splitCash ? (tryToCents(splitCash) ?? 0) : 0;
+  const splitCardCents = splitCard ? (tryToCents(splitCard) ?? 0) : 0;
+  const splitDigitalCents = splitDigital ? (tryToCents(splitDigital) ?? 0) : 0;
+  const splitSummary = useMemo(
+    () =>
+      validateSplitTenders(
+        [
+          { method: "CASH", amountCents: splitCashCents },
+          { method: "CARD", amountCents: splitCardCents },
+          { method: "DIGITAL", amountCents: splitDigitalCents },
+        ],
+        Math.max(0, total - (discountCents ?? 0)),
+      ),
+    [splitCashCents, splitCardCents, splitDigitalCents, total, discountCents],
+  );
+  const paidCents = useSplitTender
+    ? splitSummary.totalPaidCents
+    : paid
+      ? tryToCents(paid)
+      : 0;
   const insuranceClaimCents =
     paymentMethod === "INSURANCE" && insuranceClaim ? tryToCents(insuranceClaim) : 0;
 
+  const ceilingCheck = useMemo(
+    () =>
+      checkNmraCeilingPrice(
+        cartDrugWithStockItems.map((i) => ({ drug: i.drug, unitPriceCents: i.unitPriceCents })),
+      ),
+    [cartDrugWithStockItems],
+  );
+
+  const marginCheck = useMemo(
+    () =>
+      checkMinimumMarginFloor({
+        items: cartDrugWithStockItems,
+        stocks,
+        discountCents: discountCents ?? 0,
+        minMarginFloorPct: settings.minMarginFloorPct ?? 8,
+      }),
+    [cartDrugWithStockItems, stocks, discountCents, settings.minMarginFloorPct],
+  );
+
+  const marginSafeCap = useMemo(() => {
+    const cogsCents = cartDrugWithStockItems.reduce((sum, item) => {
+      const lot = stocks.find((s) => s.drugId === item.drug.id && !s.quarantined && s.remaining > 0);
+      return sum + (lot?.buyingPrice ?? Math.round(item.unitPriceCents * 0.65)) * item.qty;
+    }, 0);
+    return computeMarginSafeMaxDiscount({
+      grossTotalCents: total,
+      cogsCents,
+      minMarginFloorPct: settings.minMarginFloorPct ?? 8,
+      maxSettingDiscountPct: settings.maxDiscountPct ?? 25,
+    });
+  }, [cartDrugWithStockItems, stocks, total, settings.minMarginFloorPct, settings.maxDiscountPct]);
+
+  const bagVerifyResult = useMemo(() => {
+    const tokens = bagScanInput
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return null;
+    return verifyFinalBagVsCart(cart, tokens, drugsWithStock);
+  }, [bagScanInput, cart, drugsWithStock]);
+
+  const taxSummary = useMemo(
+    () =>
+      computeTaxVatSummary(
+        cartDrugWithStockItems.map((i) => ({
+          drug: i.drug,
+          qty: i.qty,
+          unitPriceCents: i.unitPriceCents,
+        })),
+        settings.vatRatePct ?? 0,
+      ),
+    [cartDrugWithStockItems, settings.vatRatePct],
+  );
+
+  const mdrFeeCents = useMemo(() => {
+    if (useSplitTender) {
+      return computeCardMdrFeeCents(splitCardCents + splitDigitalCents, "CARD", settings.mdrRatePct ?? 2.5);
+    }
+    return computeCardMdrFeeCents(Math.max(0, total - (discountCents ?? 0)), paymentMethod, settings.mdrRatePct ?? 2.5);
+  }, [useSplitTender, splitCardCents, splitDigitalCents, total, discountCents, paymentMethod, settings.mdrRatePct]);
+
+  const copayBreakdown = useMemo(
+    () => splitInsuranceCopay(Math.max(0, total - (discountCents ?? 0)), insuranceClaimCents ?? 0),
+    [total, discountCents, insuranceClaimCents],
+  );
+
+  const debtorHoldCheck = useMemo(() => {
+    if (!recordDebtor || !debtorPhone.trim()) return null;
+    const shortfall = Math.max(0, total - (discountCents ?? 0) - (paidCents ?? 0));
+    return checkDebtorCreditHold({
+      phone: debtorPhone,
+      newCreditCents: shortfall,
+      debtors,
+    });
+  }, [recordDebtor, debtorPhone, total, discountCents, paidCents, debtors]);
+
   const amountError =
-    paidCents === null || discountCents === null || insuranceClaimCents === null
+    paidCents === null ||
+    discountCents === null ||
+    insuranceClaimCents === null ||
+    opdFeeCentsRaw === null
       ? "Enter valid non-negative amounts within range."
       : null;
 
@@ -225,6 +520,8 @@ export default function PosPage() {
       setError(`Only ${remaining} ${drug.unit} of ${drug.name} available.`);
       return;
     }
+    const mrpInfo = getBatchSpecificMrpCents(drug, stocks);
+    const unitPrice = mrpInfo.effectivePriceCents || drug.price;
     setCart((prev) => {
       const existing = prev.find((l) => l.drugId === drug.id);
       if (existing) {
@@ -238,13 +535,31 @@ export default function PosPage() {
           drugId: drug.id,
           name: drug.name,
           unit: drug.unit,
-          price: drug.price,
+          price: unitPrice,
           available: drug.available,
           qty,
         },
       ];
     });
   }
+
+  // Logic 97: Global Hardware USB/Bluetooth Barcode Scanner Listener
+  useEffect(() => {
+    return createHardwareBarcodeListener((code) => {
+      const target = code.toLowerCase();
+      const matched = sellableDrugs.find(
+        (d) =>
+          d.barcode &&
+          (d.barcode.toLowerCase() === target ||
+            d.barcode.replace(/^0+/, "").toLowerCase() === target.replace(/^0+/, "")),
+      );
+      if (matched) {
+        addUnitDirect(matched, 1);
+      } else {
+        setSearch(code);
+      }
+    });
+  });
 
   function applyQueuedItemsToCart(items: JarvisCartQueueItem[]) {
     if (items.length === 0) return;
@@ -467,6 +782,18 @@ export default function PosPage() {
       setError("Discount cannot exceed the sale total.");
       return;
     }
+    if (!ceilingCheck.valid) {
+      setError(
+        `NMRA Ceiling Price Cap Lock: ${ceilingCheck.violations.map((v) => v.drugName).join(", ")} exceeds statutory price ceiling.`,
+      );
+      return;
+    }
+    if (hasHardClinicalLock && !clinicalOverrideConfirmed) {
+      setError(
+        "Clinical Hard Lock Active (Pregnancy Cat D/X, Severe Renal/eGFR, or Reserve Antibiotic without Rx Ref). Resolve or confirm specialist Pharmacist Override.",
+      );
+      return;
+    }
     if (hasHighClinicalRisk && !clinicalOverrideConfirmed) {
       setError(
         "Resolve Critical/High clinical interaction or allergy alerts or confirm Pharmacist Clinical Override.",
@@ -492,18 +819,40 @@ export default function PosPage() {
         setError("Customer name and phone are required to record a credit debtor.");
         return;
       }
+      if (debtorHoldCheck?.blocked) {
+        setError(debtorHoldCheck.reason || "Customer credit hold active.");
+        return;
+      }
+    }
+
+    const dup = isDuplicateSaleIdempotencyKey(idempotencyKeyRef.current, sales);
+    if (dup) {
+      setReceipt(dup);
+      setError(`Duplicate checkout prevented by Idempotency Guard (${dup.serial}).`);
+      return;
     }
 
     setPending(true);
     try {
       const resolvedCustomerName =
         customerName.trim() || matchedLoyalty?.name || undefined;
+      const splitTendersJson = useSplitTender
+        ? JSON.stringify([
+            ...(splitCashCents > 0 ? [{ method: "CASH", amountCents: splitCashCents }] : []),
+            ...(splitCardCents > 0 ? [{ method: "CARD", amountCents: splitCardCents }] : []),
+            ...(splitDigitalCents > 0 ? [{ method: "DIGITAL", amountCents: splitDigitalCents }] : []),
+          ])
+        : undefined;
 
       const completed = await completePosSale({
         items: cart.map((l) => ({ drugId: l.drugId, qty: l.qty })),
         paidCents,
         discountCents,
-        paymentMethod,
+        paymentMethod: useSplitTender
+          ? splitCardCents >= splitCashCents
+            ? "CARD"
+            : "CASH"
+          : paymentMethod,
         customerName: resolvedCustomerName,
         loyaltyPhone: loyaltyPhone.trim() || undefined,
         loyaltyPointsRedeemed: loyaltyRedeemPts > 0 ? loyaltyRedeemPts : undefined,
@@ -513,6 +862,11 @@ export default function PosPage() {
           paymentMethod === "INSURANCE" ? insurancePolicyNo.trim() : undefined,
         insuranceClaimCents:
           paymentMethod === "INSURANCE" ? insuranceClaimCents : undefined,
+        idempotencyKey: idempotencyKeyRef.current,
+        splitTendersJson,
+        opdFeeCents: opdFeeCentsRaw && opdFeeCentsRaw > 0 ? opdFeeCentsRaw : undefined,
+        vatCents: taxSummary.vatCents > 0 ? taxSummary.vatCents : undefined,
+        mdrFeeCents: mdrFeeCents > 0 ? mdrFeeCents : undefined,
         controlledCompliance:
           controlledInCart.length > 0
             ? {
@@ -532,10 +886,18 @@ export default function PosPage() {
       });
 
       setReceipt(completed);
+      setReceiptHmac(completed.hmacSignature ?? null);
+      setReceiptVerified(null);
+      setPrintStatus(null);
       setCopiedReceipt(false);
+      idempotencyKeyRef.current = createPosIdempotencyKey();
       setCart([]);
       setPaid("");
       setDiscount("");
+      setOpdFeeInput("");
+      setSplitCash("");
+      setSplitCard("");
+      setSplitDigital("");
       setCustomerName("");
       setDebtorPhone("");
       setRecordDebtor(false);
@@ -548,6 +910,35 @@ export default function PosPage() {
       setInsuranceProvider("");
       setInsurancePolicyNo("");
       setInsuranceClaim("");
+      setBagScanInput("");
+      setPatientConditions([]);
+      setAlcoholOrSmoking(false);
+
+      // Logic 78: Non-blocking HMAC receipt signing
+      void (async () => {
+        try {
+          const idToken = !isDemo ? await auth.currentUser?.getIdToken() : null;
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          else headers["x-raone-demo"] = "1";
+          const signRes = await fetch("/api/receipt/verify", {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              action: "sign",
+              serial: completed.serial,
+              totalCents: completed.total,
+              issuedAt: completed.createdAt.toISOString(),
+            }),
+          });
+          if (signRes.ok) {
+            const data = (await signRes.json()) as { signature?: string };
+            if (data.signature) setReceiptHmac(data.signature);
+          }
+        } catch {
+          // Ignore if offline
+        }
+      })();
     } catch (e) {
       if (e instanceof Error && e.message === "INSUFFICIENT_STOCK") {
         setError("Not enough sellable stock in active FEFO batches. Refresh and verify.");
@@ -635,23 +1026,49 @@ export default function PosPage() {
             : "Offline POS Mode · Sales are queued encrypted locally and auto-synced when online"
         }
         action={
-          parkedCarts.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {parkedCarts.map((p) => (
-                <Button
-                  key={p.id}
-                  type="button"
-                  variant="secondary"
-                  onClick={() => resumeParkedCart(p.id)}
-                >
-                  <PlayCircle className="h-4 w-4 text-brand-400" />
-                  Resume {p.label} ({p.lines.length})
-                </Button>
-              ))}
-            </div>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={async () => {
+                await recordNoSaleDrawerOpen("Manual POS Counter Check");
+                setDrawerNotice("No-Sale Drawer Open logged in Shift & Audit Ledger.");
+                setTimeout(() => setDrawerNotice(null), 3500);
+              }}
+            >
+              <KeyRound className="h-4 w-4 text-amber-300" />
+              No-Sale Drawer
+            </Button>
+            {parkedCarts.map((p) => (
+              <Button
+                key={p.id}
+                type="button"
+                variant="secondary"
+                onClick={() => resumeParkedCart(p.id)}
+              >
+                <PlayCircle className="h-4 w-4 text-brand-400" />
+                Resume {p.label} ({p.lines.length})
+              </Button>
+            ))}
+          </div>
         }
       />
+
+      {drawerNotice && (
+        <div className="mb-4 rounded-lg border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs text-amber-100">
+          {drawerNotice}
+        </div>
+      )}
+
+      {safeDropAlert?.dropRecommended && (
+        <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 text-xs text-amber-100">
+          <span>
+            <strong>Safe-Drop Skim Alert:</strong> Net drawer cash (
+            {formatMoney(safeDropAlert.netDrawerCashCents, settings.currency)}) exceeded threshold.
+            Suggested safe skim: {formatMoney(safeDropAlert.suggestedSkimCents, settings.currency)}.
+          </span>
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_400px]">
         {/* Left: Search, picker, allergies, clinical alerts, cart */}
@@ -729,90 +1146,259 @@ export default function PosPage() {
                   No sellable medicines match your search.
                 </p>
               ) : (
-                filtered.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => {
-                      setSelected(d);
-                      if (!amount) setAmount("1");
-                    }}
-                    className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition hover:bg-[#0b254b] ${
-                      selected?.id === d.id
-                        ? "bg-brand-600/25 ring-1 ring-inset ring-brand-400/40"
-                        : ""
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="truncate font-medium text-sky-50">{d.name}</p>
-                        {(d.isControlled ||
-                          d.scheduleClass === "CONTROLLED_S2" ||
-                          d.scheduleClass === "NARCOTIC_S3") && (
-                          <span className="shrink-0 font-mono text-[10px] font-semibold uppercase text-amber-300">
-                            {d.scheduleClass === "NARCOTIC_S3" ? "S3" : "S2"}
-                          </span>
-                        )}
+                filtered.map((d) => {
+                  const lasa = formatLasaTallMan(d.name);
+                  const mrpInfo = getBatchSpecificMrpCents(d, stocks);
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => {
+                        setSelected(d);
+                        if (!amount) setAmount("1");
+                      }}
+                      className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition hover:bg-[#0b254b] ${
+                        selected?.id === d.id
+                          ? "bg-brand-600/25 ring-1 ring-inset ring-brand-400/40"
+                          : ""
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="truncate font-medium text-sky-50">{lasa.display}</p>
+                          {lasa.isLasa && (
+                            <span className="shrink-0 rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-amber-200">
+                              LASA
+                            </span>
+                          )}
+                          {(d.isControlled ||
+                            d.scheduleClass === "CONTROLLED_S2" ||
+                            d.scheduleClass === "NARCOTIC_S3") && (
+                            <span className="shrink-0 font-mono text-[10px] font-semibold uppercase text-amber-300">
+                              {d.scheduleClass === "NARCOTIC_S3" ? "S3" : "S2"}
+                            </span>
+                          )}
+                          {isExternalUseMedicine(d) && (
+                            <span className="shrink-0 rounded border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-rose-200">
+                              EXTERNAL USE
+                            </span>
+                          )}
+                        </div>
+                        <p className="truncate text-xs text-sky-300/70">
+                          {[
+                            d.genericName,
+                            d.form,
+                            d.barcode,
+                            mrpInfo.differsFromCatalog ? `Batch MRP (${mrpInfo.batchNo})` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
                       </div>
-                      <p className="truncate text-xs text-sky-300/70">
-                        {[d.genericName, d.form, d.barcode].filter(Boolean).join(" · ")}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <span className="font-mono text-xs font-semibold text-brand-200 tabular-nums">
-                        {formatMoney(d.price, settings.currency)}
-                      </span>
-                      <StatusText
-                        tone={d.available <= d.reorderLevel ? "warning" : "success"}
-                      >
-                        <span className="tabular-nums">
-                          {d.available} {d.unit}
+                      <div className="flex shrink-0 items-center gap-3">
+                        <span className="font-mono text-xs font-semibold text-brand-200 tabular-nums">
+                          {formatMoney(mrpInfo.effectivePriceCents || d.price, settings.currency)}
                         </span>
-                      </StatusText>
-                    </div>
-                  </button>
-                ))
+                        <StatusText
+                          tone={d.available <= d.reorderLevel ? "warning" : "success"}
+                        >
+                          <span className="tabular-nums">
+                            {d.available} {d.unit}
+                          </span>
+                        </StatusText>
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
 
             {selected && (
-              <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-[#14396b] pt-3">
-                <div className="min-w-[200px] flex-1">
-                  <Input
-                    label={
-                      mode === "qty"
-                        ? `Quantity (${selected.unit}) · ${selected.name}`
-                        : `Cash amount (${settings.currency}) · ${selected.name}`
-                    }
-                    type="number"
-                    min="0"
-                    step={mode === "qty" ? "1" : "0.01"}
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && addToCart()}
-                  />
+              <div className="mt-3 space-y-2.5 border-t border-[#14396b] pt-3">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[200px] flex-1">
+                    <Input
+                      label={
+                        mode === "qty"
+                          ? `Quantity (${selected.unit}) · ${selected.name}`
+                          : `Cash amount (${settings.currency}) · ${selected.name}`
+                      }
+                      type="number"
+                      min="0"
+                      step={mode === "qty" ? "1" : "0.01"}
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && addToCart()}
+                    />
+                  </div>
+                  <Button type="button" onClick={addToCart}>
+                    <Plus className="h-4 w-4" />
+                    Add to Cart
+                  </Button>
                 </div>
-                <Button type="button" onClick={addToCart}>
-                  <Plus className="h-4 w-4" />
-                  Add to Cart
-                </Button>
+
+                {pediatricDoseCalc?.applicable && (
+                  <div className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
+                    <strong>Pediatric Dose Guide:</strong> Recommended{" "}
+                    <span className="font-mono font-semibold text-brand-200">
+                      {pediatricDoseCalc.recommendedSingleMg}mg/dose
+                    </span>{" "}
+                    ({pediatricDoseCalc.recommendedDailyMg}mg/day)
+                    {pediatricDoseCalc.mlPerDose ? ` · ~${pediatricDoseCalc.mlPerDose} mL/dose` : ""}
+                    {pediatricDoseCalc.warning ? ` · ⚠️ ${pediatricDoseCalc.warning}` : ""}
+                  </div>
+                )}
+
+                {genericSubstitutes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="flex items-center gap-1 text-sky-300/80">
+                      <ArrowLeftRight className="h-3.5 w-3.5 text-brand-300" />
+                      1-Tap Generic Swap:
+                    </span>
+                    {genericSubstitutes.slice(0, 3).map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setSelected(sub)}
+                        className="rounded border border-brand-400/40 bg-brand-600/15 px-2 py-0.5 text-[11px] font-medium text-brand-200 hover:bg-brand-600/30"
+                      >
+                        {sub.name} ({formatMoney(sub.price, settings.currency)})
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </Card>
 
-          {/* Patient Allergy Profile & Clinical Safety Screening */}
+          {/* Patient Clinical Profile, Allergy & Extended Pharmacology Screening */}
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HeartHandshake className="h-4 w-4 text-brand-300" />
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-sky-200">
-                  Patient Allergy &amp; Clinical DDI Screening
+                  Clinical Pharmacology &amp; Allergy Screening
                 </h2>
               </div>
               <span className="text-[11px] text-sky-300/70">
-                Real-time interaction &amp; cross-sensitivity guard
+                Renal/eGFR, Pediatric, Pregnancy Cat D/X, DDI &amp; AMS Guard
               </span>
             </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+              <input
+                type="number"
+                min={0}
+                max={120}
+                value={patientAge}
+                onChange={(e) => setPatientAge(e.target.value)}
+                placeholder="Age (yrs)"
+                aria-label="Patient Age"
+                className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
+              />
+              <input
+                type="number"
+                min={1}
+                max={250}
+                value={patientWeightKg}
+                onChange={(e) => setPatientWeightKg(e.target.value)}
+                placeholder="Weight (kg)"
+                aria-label="Patient Weight kg"
+                className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
+              />
+              <input
+                type="number"
+                min={5}
+                max={160}
+                value={patientEgfr}
+                onChange={(e) => setPatientEgfr(e.target.value)}
+                placeholder="eGFR"
+                aria-label="Patient eGFR"
+                className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
+              />
+              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+                <input
+                  type="checkbox"
+                  checked={isPregnant}
+                  onChange={(e) => setIsPregnant(e.target.checked)}
+                />
+                Pregnant
+              </label>
+              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+                <input
+                  type="checkbox"
+                  checked={isLactating}
+                  onChange={(e) => setIsLactating(e.target.checked)}
+                />
+                Lactating
+              </label>
+              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+                <input
+                  type="checkbox"
+                  checked={hepaticImpairment}
+                  onChange={(e) => setHepaticImpairment(e.target.checked)}
+                />
+                Hepatic
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {(["asthma", "ulcer", "hypertension"] as const).map((cond) => {
+                const active = patientConditions.includes(cond);
+                return (
+                  <label
+                    key={cond}
+                    className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 cursor-pointer ${
+                      active
+                        ? "border-amber-400/60 bg-amber-500/20 text-amber-100"
+                        : "border-[#1a4885] bg-[#04142b] text-sky-200/80"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={(e) => {
+                        setClinicalOverrideConfirmed(false);
+                        setPatientConditions((prev) =>
+                          e.target.checked ? [...prev, cond] : prev.filter((c) => c !== cond),
+                        );
+                      }}
+                    />
+                    <span className="capitalize">{cond}</span>
+                  </label>
+                );
+              })}
+              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1 text-sky-200/80">
+                <input
+                  type="checkbox"
+                  checked={alcoholOrSmoking}
+                  onChange={(e) => setAlcoholOrSmoking(e.target.checked)}
+                />
+                Alcohol / Smoker
+              </label>
+            </div>
+
+            {familyMatch && familyMatch.allergies.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand-400/35 bg-brand-600/15 px-3 py-2 text-xs text-sky-100">
+                <span className="flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 text-brand-300" />
+                  Family Graph ({familyMatch.family.householdName}): Shared allergy{" "}
+                  <strong>{familyMatch.allergies.join(", ")}</strong>
+                </span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="px-2 py-0.5 text-[11px]"
+                  onClick={() =>
+                    setSelectedAllergies((prev) => [
+                      ...new Set([...prev, ...familyMatch.allergies]),
+                    ])
+                  }
+                >
+                  Apply Family Allergies
+                </Button>
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-2">
               {COMMON_ALLERGY_TAGS.map((tag) => {
@@ -843,7 +1429,21 @@ export default function PosPage() {
               />
             </div>
 
-            {clinicalAlerts.length > 0 && (
+            {foodTimingAdvisories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 border-t border-[#14396b] pt-2.5">
+                {foodTimingAdvisories.map((adv) => (
+                  <span
+                    key={adv.drugId}
+                    title={adv.instruction}
+                    className="rounded border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-200"
+                  >
+                    <strong>{adv.drugName}:</strong> {adv.timingTag}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {(clinicalAlerts.length > 0 || extendedAlerts.length > 0 || deepClinicalAlerts.length > 0) && (
               <div className="space-y-2 border-t border-[#14396b] pt-3">
                 {clinicalAlerts.map((alert) => (
                   <div
@@ -869,7 +1469,59 @@ export default function PosPage() {
                   </div>
                 ))}
 
-                {hasHighClinicalRisk && (
+                {extendedAlerts.map((alert) => (
+                  <div
+                    key={`${alert.code}_${alert.affectedDrugIds.join("_")}`}
+                    className={`rounded-lg border p-3 text-xs ${
+                      alert.severity === "CRITICAL"
+                        ? "border-rose-400/50 bg-rose-500/15 text-rose-100"
+                        : alert.severity === "WARNING"
+                          ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
+                          : "border-sky-400/35 bg-sky-500/10 text-sky-100"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        [L{String(alert.logicId).padStart(2, "0")} · {alert.severity}] {alert.title}
+                      </span>
+                      {alert.hardLock && (
+                        <span className="rounded border border-rose-300/50 bg-rose-600/30 px-1.5 py-0.5 font-mono text-[10px] uppercase">
+                          HARD LOCK
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 opacity-90">{alert.detail}</p>
+                  </div>
+                ))}
+
+                {deepClinicalAlerts.map((alert) => (
+                  <div
+                    key={`${alert.code}_${alert.skillId}`}
+                    className={`rounded-lg border p-3 text-xs ${
+                      alert.severity === "CRITICAL"
+                        ? "border-rose-400/50 bg-rose-500/15 text-rose-100"
+                        : alert.severity === "WARNING"
+                          ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
+                          : "border-sky-400/35 bg-sky-500/10 text-sky-100"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        [Skill {alert.skillId} · {alert.severity}] {alert.title}
+                      </span>
+                      {alert.hardLock && (
+                        <span className="rounded border border-rose-300/50 bg-rose-600/30 px-1.5 py-0.5 font-mono text-[10px] uppercase">
+                          HARD LOCK
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 opacity-90">{alert.detail}</p>
+                  </div>
+                ))}
+
+                {(hasHighClinicalRisk || hasHardClinicalLock) && (
                   <label className="flex items-center gap-2 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-100">
                     <input
                       type="checkbox"
@@ -955,6 +1607,25 @@ export default function PosPage() {
                 </tbody>
               </table>
             )}
+
+            {basketAffinities.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#14396b] pt-3 text-xs">
+                <span className="flex items-center gap-1 text-sky-300/80">
+                  <Sparkles className="h-3.5 w-3.5 text-brand-300" />
+                  Co-Dispensed Often:
+                </span>
+                {basketAffinities.map((pair) => (
+                  <button
+                    key={pair.id}
+                    type="button"
+                    onClick={() => addUnitDirect(pair, 1)}
+                    className="rounded border border-[#1a4885] bg-[#04142b] px-2 py-0.5 text-[11px] text-sky-100 hover:border-brand-400"
+                  >
+                    + {pair.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </Card>
         </div>
 
@@ -962,28 +1633,98 @@ export default function PosPage() {
         <div>
           <Card className="sticky top-6 space-y-3.5 p-5">
             <div className="flex items-center justify-between border-b border-[#14396b] pb-3">
-              <span className="text-sm font-medium text-sky-200/80">Total Bill</span>
+              <div>
+                <span className="text-sm font-medium text-sky-200/80">Total Bill</span>
+                {(taxSummary.vatCents > 0 || mdrFeeCents > 0) && (
+                  <p className="text-[11px] text-sky-300/65">
+                    VAT incl: {formatMoney(taxSummary.vatCents, settings.currency)} · Est. MDR:{" "}
+                    {formatMoney(mdrFeeCents, settings.currency)}
+                  </p>
+                )}
+              </div>
               <span className="font-mono text-xl font-semibold text-sky-50 tabular-nums">
                 {formatMoney(total, settings.currency)}
               </span>
             </div>
 
-            <Select
-              label="Payment method"
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-            >
-              <option value="CASH">Cash</option>
-              <option value="CARD">Card / Terminal</option>
-              <option value="DIGITAL">Digital / QR</option>
-              <option value="INSURANCE">Insurance Claim</option>
-            </Select>
+            {marginCheck.belowFloor && cart.length > 0 && (
+              <div className="rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-2 text-xs text-amber-100">
+                <strong>Margin Floor Guard:</strong> Est. margin {marginCheck.estimatedMarginPct}% is
+                below policy floor ({settings.minMarginFloorPct ?? 8}%).
+              </div>
+            )}
 
-            {paymentMethod === "INSURANCE" && (
+            {!ceilingCheck.valid && (
+              <div className="rounded-lg border border-rose-400/45 bg-rose-500/15 px-3 py-2 text-xs text-rose-100">
+                <strong>NMRA Ceiling Cap Exceeded:</strong>{" "}
+                {ceilingCheck.violations.map((v) => v.drugName).join(", ")}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <label className="flex items-center gap-1.5 text-sky-200">
+                <input
+                  type="checkbox"
+                  checked={useSplitTender}
+                  onChange={(e) => setUseSplitTender(e.target.checked)}
+                />
+                Split Tender (Cash + Card/QR)
+              </label>
+              <label className="flex items-center gap-1.5 text-sky-200">
+                <input
+                  type="checkbox"
+                  checked={roundCash}
+                  onChange={(e) => setRoundCash(e.target.checked)}
+                />
+                Round Cash
+              </label>
+            </div>
+
+            {!useSplitTender ? (
+              <Select
+                label="Payment method"
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+              >
+                <option value="CASH">Cash</option>
+                <option value="CARD">Card / Terminal</option>
+                <option value="DIGITAL">Digital / QR</option>
+                <option value="INSURANCE">Insurance Claim</option>
+              </Select>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#14396b] bg-[#04142b] p-2.5">
+                <Input
+                  label="Cash"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={splitCash}
+                  onChange={(e) => setSplitCash(e.target.value)}
+                />
+                <Input
+                  label="Card"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={splitCard}
+                  onChange={(e) => setSplitCard(e.target.value)}
+                />
+                <Input
+                  label="QR/Digital"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={splitDigital}
+                  onChange={(e) => setSplitDigital(e.target.value)}
+                />
+              </div>
+            )}
+
+            {paymentMethod === "INSURANCE" && !useSplitTender && (
               <div className="space-y-2.5 rounded-lg border border-brand-400/35 bg-brand-600/10 p-3">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-brand-200">
                   <Building2 className="h-3.5 w-3.5" />
-                  Insurance Billing Details
+                  Insurance Co-Pay Splitter
                 </div>
                 <Input
                   label="Insurance Provider"
@@ -1009,16 +1750,31 @@ export default function PosPage() {
                     onChange={(e) => setInsuranceClaim(e.target.value)}
                   />
                 </div>
+                <p className="text-[11px] text-sky-200/80">
+                  Insurer: {formatMoney(copayBreakdown.insurerCoveredCents, settings.currency)} ·
+                  Patient Co-Pay: {formatMoney(copayBreakdown.patientCopayCents, settings.currency)}
+                </p>
               </div>
             )}
 
-            <Input
-              label="Patient / Customer name (optional)"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              maxLength={120}
-              placeholder={matchedLoyalty?.name || "Walk-in customer"}
-            />
+            <div className="grid grid-cols-2 gap-2">
+              <Input
+                label="Patient / Customer (optional)"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                maxLength={120}
+                placeholder={matchedLoyalty?.name || "Walk-in customer"}
+              />
+              <Input
+                label={`OPD Doctor Fee (${settings.currency})`}
+                type="number"
+                min="0"
+                step="0.01"
+                value={opdFeeInput}
+                onChange={(e) => setOpdFeeInput(e.target.value)}
+                placeholder="0.00"
+              />
+            </div>
 
             {/* Loyalty Lookup */}
             <div className="space-y-2 rounded-lg border border-[#14396b] bg-[#04142b] p-3">
@@ -1101,14 +1857,16 @@ export default function PosPage() {
             )}
 
             <div className="grid grid-cols-2 gap-3">
-              <Input
-                label={`Paid (${settings.currency})`}
-                type="number"
-                min="0"
-                step="0.01"
-                value={paid}
-                onChange={(e) => setPaid(e.target.value)}
-              />
+              {!useSplitTender && (
+                <Input
+                  label={`Paid (${settings.currency})`}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={paid}
+                  onChange={(e) => setPaid(e.target.value)}
+                />
+              )}
               <Input
                 label={`Discount (${settings.currency})`}
                 type="number"
@@ -1118,6 +1876,36 @@ export default function PosPage() {
                 onChange={(e) => setDiscount(e.target.value)}
               />
             </div>
+
+            {cart.length > 0 && (
+              <div className="space-y-2 rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 text-[11px]">
+                <p className="text-sky-300/80">
+                  <strong>Margin-Safe Cap (Skill 102):</strong> Max discount{" "}
+                  <span className="font-mono text-emerald-300">
+                    {formatMoney(marginSafeCap.maxSafeDiscountCents, settings.currency)} (
+                    {marginSafeCap.maxSafeDiscountPct}%)
+                  </span>
+                </p>
+                <input
+                  value={bagScanInput}
+                  onChange={(e) => setBagScanInput(e.target.value)}
+                  placeholder="Final Bag Check (Skill 100): scan barcodes..."
+                  className="w-full rounded border border-[#1a4885] bg-[#061836] px-2 py-1 text-[11px] text-sky-100 placeholder:text-sky-400/45 outline-none focus:border-brand-400"
+                />
+                {bagVerifyResult && (
+                  <p
+                    className={
+                      bagVerifyResult.matchedAll ? "text-emerald-300" : "text-amber-200"
+                    }
+                  >
+                    Verified {bagVerifyResult.verifiedCount}/{cart.length} item(s)
+                    {bagVerifyResult.missingNames.length > 0
+                      ? ` · Missing: ${bagVerifyResult.missingNames.join(", ")}`
+                      : ""}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between border-t border-[#14396b] pt-3">
               <span className="text-sm text-sky-200/80">
@@ -1144,14 +1932,19 @@ export default function PosPage() {
                   Record unpaid balance in Debtors ledger
                 </label>
                 {recordDebtor && (
-                  <Input
-                    label="Customer phone"
-                    value={debtorPhone}
-                    onChange={(e) => setDebtorPhone(e.target.value)}
-                    placeholder="+94 77 000 0000"
-                    maxLength={40}
-                    required
-                  />
+                  <>
+                    <Input
+                      label="Customer phone"
+                      value={debtorPhone}
+                      onChange={(e) => setDebtorPhone(e.target.value)}
+                      placeholder="+94 77 000 0000"
+                      maxLength={40}
+                      required
+                    />
+                    {debtorHoldCheck?.blocked && (
+                      <p className="text-xs text-rose-200">{debtorHoldCheck.reason}</p>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -1171,6 +1964,7 @@ export default function PosPage() {
                   setCart([]);
                   setPaid("");
                   setDiscount("");
+                  setOpdFeeInput("");
                   setClinicalOverrideConfirmed(false);
                   setError(null);
                 }}
@@ -1298,12 +2092,24 @@ export default function PosPage() {
                 <Button
                   type="button"
                   className="flex-1"
-                  onClick={() => window.print()}
+                  onClick={async () => {
+                    const escpos = buildEscPosReceiptCommands(
+                      receipt,
+                      settings.appName,
+                      settings.branchName,
+                      settings.currency,
+                    );
+                    const res = await dispatchToWebSerialThermalPrinter(escpos);
+                    setPrintStatus(res.message);
+                  }}
                 >
                   <Printer className="h-4 w-4" />
-                  Print
+                  ESC/POS Print
                 </Button>
               </div>
+              {printStatus && (
+                <p className="text-[11px] text-sky-300/80">{printStatus}</p>
+              )}
               <div className="flex gap-2">
                 <Button
                   type="button"
@@ -1324,15 +2130,61 @@ export default function PosPage() {
                   )}
                 </Button>
                 <a
-                  href={`https://wa.me/?text=${encodeURIComponent(buildReceiptText(receipt))}`}
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    buildRefillReminderMessage({
+                      patientName: receipt.customerName || "Patient",
+                      drugNames: (receipt.items ?? []).map((i) => i.drugName),
+                      daysSupply: 30,
+                      pharmacyName: settings.appName,
+                    }),
+                  )}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-600/20 px-3 py-2 text-xs font-medium text-emerald-200 transition hover:bg-emerald-600/30"
                 >
                   <MessageSquareShare className="h-3.5 w-3.5" />
-                  WhatsApp
+                  WhatsApp Refill
                 </a>
               </div>
+
+              {receiptHmac && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#14396b] bg-[#04142b] px-3 py-2 text-[11px]">
+                  <span className="truncate font-mono text-sky-300/80">
+                    HMAC: {receiptHmac}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="shrink-0 px-2 py-1 text-[11px]"
+                    onClick={async () => {
+                      const idToken = !isDemo ? await auth.currentUser?.getIdToken() : null;
+                      const headers: Record<string, string> = { "Content-Type": "application/json" };
+                      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+                      else headers["x-raone-demo"] = "1";
+                      const vRes = await fetch("/api/receipt/verify", {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify({
+                          action: "verify",
+                          serial: receipt.serial,
+                          totalCents: receipt.total,
+                          issuedAt: receipt.createdAt.toISOString(),
+                          signature: receiptHmac,
+                        }),
+                      });
+                      const vData = (await vRes.json().catch(() => ({}))) as { authentic?: boolean };
+                      setReceiptVerified(Boolean(vData.authentic));
+                    }}
+                  >
+                    <ShieldCheck className="h-3 w-3 text-emerald-300" />
+                    {receiptVerified === null
+                      ? "Verify Signature"
+                      : receiptVerified
+                        ? "Authentic"
+                        : "Mismatch"}
+                  </Button>
+                </div>
+              )}
 
               {/* Trilingual Patient Counseling Card */}
               {(() => {
@@ -1379,29 +2231,69 @@ export default function PosPage() {
                     <p className="max-h-28 overflow-y-auto whitespace-pre-line text-[11px] leading-relaxed text-sky-200/85">
                       {advice}
                     </p>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (navigator.clipboard) {
-                          await navigator.clipboard.writeText(advice);
-                          setCopiedCounseling(true);
-                          setTimeout(() => setCopiedCounseling(false), 2000);
-                        }
-                      }}
-                      className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-brand-300 hover:underline"
-                    >
-                      {copiedCounseling ? (
-                        <>
-                          <Check className="h-3 w-3 text-emerald-300" />
-                          Copied Counseling Instructions
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          Copy Patient Instructions
-                        </>
+                    {dispensedDrugs.length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-[#14396b] pt-2">
+                        {dispensedDrugs.slice(0, 3).map((d) => {
+                          const pic = buildVisualPictogramLabel(d.name, d.category, counselingLang);
+                          return (
+                            <p key={d.id} className="text-[11px] text-sky-100">
+                              <strong>{d.name}:</strong> {pic.line}
+                            </p>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="mt-2 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (navigator.clipboard) {
+                            await navigator.clipboard.writeText(advice);
+                            setCopiedCounseling(true);
+                            setTimeout(() => setCopiedCounseling(false), 2000);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-brand-300 hover:underline"
+                      >
+                        {copiedCounseling ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-300" />
+                            Copied Counseling Instructions
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copy Patient Instructions
+                          </>
+                        )}
+                      </button>
+                      {dispensedDrugs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRegimenSchedule((s) => !s)}
+                          className="text-[11px] font-medium text-emerald-300 hover:underline"
+                        >
+                          {showRegimenSchedule ? "Hide 2h Regimen Schedule" : "Show 2h Regimen Schedule"}
+                        </button>
                       )}
-                    </button>
+                    </div>
+                    {showRegimenSchedule && dispensedDrugs.length > 0 && (
+                      <div className="mt-2 space-y-1.5 border-t border-[#14396b] pt-2 text-[11px]">
+                        {buildComplexRegimenSchedule(dispensedDrugs, counselingLang).map((slot) => (
+                          <div key={slot.timeLabel} className="rounded bg-[#061836] p-1.5">
+                            <span className="font-mono font-semibold text-brand-200">
+                              {slot.timeLabel}
+                            </span>{" "}
+                            <span className="text-sky-300/75">({slot.mealRelation})</span>
+                            {slot.medicines.map((m, idx) => (
+                              <p key={`${m.drugName}-${idx}`} className="text-sky-100">
+                                • {m.drugName}: {m.instruction}
+                              </p>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })()}

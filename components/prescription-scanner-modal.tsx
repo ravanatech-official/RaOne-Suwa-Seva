@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { sanitizeCatalogForAi } from "@/lib/ai-sanitizer";
 import { auth } from "@/lib/firebase";
+import { scoreHandwritingConfidence } from "@/lib/jarvis-nlp-ext";
 import type { DrugWithLiveStock } from "@/lib/pharmacy-types";
 import { usePharmacy, type JarvisCartQueueItem } from "./firebase-provider";
 import { Button, DialogModal, StatusText } from "./ui";
@@ -316,6 +317,12 @@ export function PrescriptionScannerModal({
               <tbody className="divide-y divide-[#11305c]">
                 {lines.map((line) => {
                   const matchedDrug = drugsWithStock.find((d) => d.id === line.matchedDrugId);
+                  const ocrScore = scoreHandwritingConfidence({
+                    matchedDrugId: line.matchedDrugId,
+                    drugName: line.matchedDrugName || line.rawText,
+                    dosageNote: line.dosageDirections || line.rawText,
+                    qty: line.quantity,
+                  });
                   return (
                     <tr key={line.id}>
                       <td className="p-2.5 align-top">
@@ -379,9 +386,18 @@ export function PrescriptionScannerModal({
                         />
                       </td>
                       <td className="p-2.5 align-top">
-                        <StatusText tone={line.confidence === "HIGH" ? "success" : "warning"}>
-                          {line.confidence === "HIGH" ? "High" : "Review"}
+                        <StatusText
+                          tone={
+                            ocrScore.tier === "HIGH" && line.confidence === "HIGH"
+                              ? "success"
+                              : ocrScore.tier === "LOW"
+                                ? "danger"
+                                : "warning"
+                          }
+                        >
+                          {ocrScore.confidencePct}% · {ocrScore.tier}
                         </StatusText>
+                        <p className="mt-0.5 text-[10px] text-sky-300/65">{ocrScore.note}</p>
                       </td>
                     </tr>
                   );

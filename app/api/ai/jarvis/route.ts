@@ -1,7 +1,11 @@
 import { Type } from "@google/genai";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { redactPiiText } from "@/lib/ai-sanitizer";
+import {
+  auditZeroPiiCompliance,
+  detectPromptInjectionAttempt,
+  redactPiiText,
+} from "@/lib/ai-sanitizer";
 import { extractBearerToken, verifyFirebaseIdToken } from "@/lib/firebase-auth-verify";
 import {
   AI_MODELS,
@@ -18,10 +22,13 @@ const HEADERS = {
 
 const JarvisRequestSchema = z.object({
   query: z.string().min(1).max(800),
-  mode: z.enum(["command", "clinical", "counseling"]).default("command"),
+  mode: z
+    .enum(["command", "clinical", "counseling", "triage", "regimen", "executive_pnl"])
+    .default("command"),
   language: z.enum(["en", "si", "ta"]).default("en"),
   allergies: z.array(z.string().max(64)).max(20).optional(),
   cartNames: z.array(z.string().max(140)).max(30).optional(),
+  lastReferencedDrugName: z.string().max(140).optional(),
   catalog: z
     .array(
       z.object({
@@ -35,7 +42,7 @@ const JarvisRequestSchema = z.object({
       }),
     )
     .max(150),
-  summaryContext: z.string().max(1200).optional(),
+  summaryContext: z.string().max(1600).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -71,9 +78,39 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Skill 074: Prompt-Injection & AI Jailbreak Shield
+  const injection = detectPromptInjectionAttempt(parsed.data.query);
+  if (injection.blocked) {
+    return Response.json(
+      { error: injection.reason || "Blocked by Zero-Trust AI Shield." },
+      { status: 400, headers: HEADERS },
+    );
+  }
+
   const safeQuery = redactPiiText(parsed.data.query, 800);
-  const safeContext = redactPiiText(parsed.data.summaryContext || "", 1200);
+  const safeContext = redactPiiText(parsed.data.summaryContext || "", 1600);
   const safeAllergies = (parsed.data.allergies ?? []).map((a) => redactPiiText(a, 64));
+
+  // Skill 075: Zero-PII Leakage Firewall Audit before external inference
+  const outboundEnvelope = JSON.stringify({
+    mode: parsed.data.mode,
+    query: safeQuery,
+    patientAllergies: safeAllergies,
+    activeCartMedicines: parsed.data.cartNames ?? [],
+    lastReferencedDrug: parsed.data.lastReferencedDrugName
+      ? redactPiiText(parsed.data.lastReferencedDrugName, 140)
+      : undefined,
+    pharmacySummary: safeContext,
+    catalogSubset: parsed.data.catalog,
+  });
+  const piiAudit = auditZeroPiiCompliance(outboundEnvelope);
+  if (!piiAudit.clean) {
+    return Response.json(
+      { error: `Zero-PII Firewall blocked request: ${piiAudit.violations.join(", ")}` },
+      { status: 400, headers: HEADERS },
+    );
+  }
+
   const langInstruction =
     parsed.data.language === "si"
       ? "Respond in crystal-clear Sinhala (Unicode සිංහල) that any patient or pharmacist can immediately understand."
@@ -89,18 +126,7 @@ export async function POST(req: NextRequest) {
         contents: [
           {
             role: "user",
-            parts: [
-              {
-                text: JSON.stringify({
-                  mode: parsed.data.mode,
-                  query: safeQuery,
-                  patientAllergies: safeAllergies,
-                  activeCartMedicines: parsed.data.cartNames ?? [],
-                  pharmacySummary: safeContext,
-                  catalogSubset: parsed.data.catalog,
-                }),
-              },
-            ],
+            parts: [{ text: outboundEnvelope }],
           },
         ],
         config: {
@@ -112,7 +138,7 @@ export async function POST(req: NextRequest) {
             `You are J.A.R.V.I.S, the pharmacy copilot inside RaOne Suwa Seva. ${langInstruction} ` +
             "Available app routes: /dashboard, /pos, /debtors, /compliance, /operations, /drugs, /stock, /orders, /suppliers, /reports, /audit, /staff, /settings, /assistant. " +
             "When user asks to add medicines to POS, ONLY output addToCartItems matching exact `id`, `name`, and `unit` from catalogSubset and cap quantity at `available`. " +
-            "Never suggest overriding critical allergies without prescriber verification.",
+            "Never suggest overriding critical allergies, pregnancy Category D/X locks, or red-flag emergency symptoms without clinician evaluation.",
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,

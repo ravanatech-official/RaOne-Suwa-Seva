@@ -1,21 +1,31 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   ArrowRightLeft,
   Building2,
+  CalendarClock,
   CheckCircle2,
   Clock,
   DollarSign,
   FileSpreadsheet,
   Plus,
+  Receipt,
+  ShieldAlert,
   ShieldCheck,
+  Users,
   XCircle,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { ShiftRecord } from "@/lib/pharmacy-types";
+import { checkSafeDropThreshold, computeSupplierApAging } from "@/lib/pos-governance";
+import { checkPharmacistOnDutyGate } from "@/lib/security-forensics";
+import {
+  computeHourlyTrafficAndShiftPlan,
+  computeInTransitEscrowSummary,
+} from "@/lib/supply-chain-intelligence";
 import {
   Button,
   Card,
@@ -40,6 +50,9 @@ export default function OperationsPage() {
     branches,
     stockTransfers,
     drugs,
+    suppliers,
+    purchaseOrders,
+    pettyExpenses,
     activeBranchId,
     settings,
     openCashierShift,
@@ -48,10 +61,11 @@ export default function OperationsPage() {
     saveBranch,
     createStockTransfer,
     completeStockTransfer,
+    recordPettyExpense,
     recordCsvExport,
   } = usePharmacy();
 
-  const [tab, setTab] = useState<"shifts" | "branches">("shifts");
+  const [tab, setTab] = useState<"shifts" | "branches" | "petty" | "planning">("shifts");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -77,27 +91,56 @@ export default function OperationsPage() {
   const [transferQty, setTransferQty] = useState("10");
   const [transferNotes, setTransferNotes] = useState("");
 
+  // Petty Cash Expense form
+  const [expCategory, setExpCategory] = useState("Utilities & Packaging");
+  const [expDesc, setExpDesc] = useState("");
+  const [expAmount, setExpAmount] = useState("");
+  const [expVoucher, setExpVoucher] = useState("");
+
   const selfUid = profile?.uid || user?.uid;
   const myOpenShift = useMemo(
     () => shifts.find((s) => s.status === "OPEN" && s.cashierUid === selfUid) ?? null,
     [shifts, selfUid],
   );
 
-  function computeLiveExpectedCashCents(shift: ShiftRecord): number {
-    const startMs = shift.openedAt.getTime();
-    const cashReceived = sales
-      .filter((s) => {
-        if (s.paymentMethod !== "CASH") return false;
-        if (s.createdAt.getTime() < startMs) return false;
-        if (shift.branchId && s.branchId && s.branchId !== shift.branchId) return false;
-        return true;
-      })
-      .reduce(
-        (sum, s) => sum + Math.max(0, Math.min(s.paid, Math.max(0, s.total - s.discount))),
-        0,
-      );
-    return shift.openingFloatCents + cashReceived;
-  }
+  const pharmacistGate = useMemo(() => checkPharmacistOnDutyGate(shifts), [shifts]);
+  const escrowSummary = useMemo(
+    () => computeInTransitEscrowSummary(stockTransfers),
+    [stockTransfers],
+  );
+  const apAging = useMemo(
+    () => computeSupplierApAging(purchaseOrders, suppliers),
+    [purchaseOrders, suppliers],
+  );
+  const hourlyTraffic = useMemo(() => computeHourlyTrafficAndShiftPlan(sales), [sales]);
+
+  const computeLiveExpectedCashCents = useCallback(
+    (shift: ShiftRecord): number => {
+      const startMs = shift.openedAt.getTime();
+      const cashReceived = sales
+        .filter((s) => {
+          if (s.paymentMethod !== "CASH") return false;
+          if (s.createdAt.getTime() < startMs) return false;
+          if (shift.branchId && s.branchId && s.branchId !== shift.branchId) return false;
+          return true;
+        })
+        .reduce(
+          (sum, s) => sum + Math.max(0, Math.min(s.paid, Math.max(0, s.total - s.discount))),
+          0,
+        );
+      return shift.openingFloatCents + cashReceived;
+    },
+    [sales],
+  );
+
+  const safeDropStatus = useMemo(() => {
+    if (!myOpenShift) return null;
+    return checkSafeDropThreshold(
+      computeLiveExpectedCashCents(myOpenShift),
+      myOpenShift.safeDropTotalCents ?? 0,
+      settings.safeDropThresholdCents ?? 25000,
+    );
+  }, [myOpenShift, settings.safeDropThresholdCents, computeLiveExpectedCashCents]);
 
   async function handleOpenShift(e: React.FormEvent) {
     e.preventDefault();
@@ -207,6 +250,37 @@ export default function OperationsPage() {
     }
   }
 
+  async function handleRecordExpense(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAuthorized) return;
+    setError(null);
+    let amtCents: number;
+    try {
+      amtCents = toCents(expAmount);
+      if (amtCents <= 0) throw new Error("zero");
+    } catch {
+      setError("Enter a positive expense amount.");
+      return;
+    }
+    setPending(true);
+    try {
+      await recordPettyExpense({
+        category: expCategory.trim(),
+        description: expDesc.trim(),
+        amountCents: amtCents,
+        voucherRef: expVoucher.trim() || undefined,
+        branchId: activeBranchId !== "ALL" ? activeBranchId : branches[0]?.id,
+      });
+      setExpDesc("");
+      setExpAmount("");
+      setExpVoucher("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record petty expense.");
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function exportShiftsCsv() {
     const headers = [
       "Cashier",
@@ -243,46 +317,57 @@ export default function OperationsPage() {
     <>
       <PageHeader
         title="Shift Handover & Multi-Branch Operations"
-        subtitle="Cash drawer reconciliation, manager variance sign-off, and inter-branch stock transfers"
+        subtitle="Cash drawer reconciliation, Pharmacist-on-Duty license gate, petty cash ledger, AP aging & inter-branch escrow"
         action={
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={shifts.length === 0}
-            onClick={() => void exportShiftsCsv()}
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            Export Shifts CSV
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusText tone={pharmacistGate.verified ? "success" : "warning"}>
+              {pharmacistGate.verified
+                ? `Duty License Verified (${pharmacistGate.activeLicenseNo})`
+                : pharmacistGate.cashierName
+                  ? `Open Shift (${pharmacistGate.cashierName}) · Add License Ref`
+                  : "No Open Pharmacist Shift"}
+            </StatusText>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={shifts.length === 0}
+              onClick={() => void exportShiftsCsv()}
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Export Shifts CSV
+            </Button>
+          </div>
         }
       />
 
       <Card className="mb-5 p-2">
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setTab("shifts")}
-            className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
-              tab === "shifts"
-                ? "bg-brand-600 text-white shadow-xs"
-                : "text-sky-200/80 hover:bg-[#0b254b] hover:text-white"
-            }`}
-          >
-            <DollarSign className="h-4 w-4" />
-            Cashier Shift Handover ({shifts.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("branches")}
-            className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
-              tab === "branches"
-                ? "bg-brand-600 text-white shadow-xs"
-                : "text-sky-200/80 hover:bg-[#0b254b] hover:text-white"
-            }`}
-          >
-            <Building2 className="h-4 w-4 text-brand-300" />
-            Branches ({branches.length}) &amp; Transfers ({stockTransfers.length})
-          </button>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          {(
+            [
+              ["shifts", `Cashier Shifts (${shifts.length})`, DollarSign],
+              [
+                "branches",
+                `Branches (${branches.length}) & Transfers (${escrowSummary.pendingCount})`,
+                Building2,
+              ],
+              ["petty", `Petty Cash (${pettyExpenses.length})`, Receipt],
+              ["planning", "AP Aging & Shift Planner", CalendarClock],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                tab === key
+                  ? "bg-brand-600 text-white shadow-xs"
+                  : "text-sky-200/80 hover:bg-[#0b254b] hover:text-white"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
         </div>
       </Card>
 
@@ -292,7 +377,7 @@ export default function OperationsPage() {
         </p>
       )}
 
-      {tab === "shifts" ? (
+      {tab === "shifts" && (
         <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
           <Card className="h-fit p-5">
             {myOpenShift ? (
@@ -330,6 +415,16 @@ export default function OperationsPage() {
                     </dd>
                   </div>
                 </dl>
+
+                {safeDropStatus?.dropRecommended && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-400/45 bg-amber-500/15 p-3 text-xs text-amber-100">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <span>
+                      <strong>Safe-Drop Alert:</strong> Drawer exceeds threshold. Transfer{" "}
+                      {formatMoney(safeDropStatus.suggestedSkimCents, settings.currency)} to main safe.
+                    </span>
+                  </div>
+                )}
 
                 <Input
                   label={`Counted Drawer Cash (${settings.currency})`}
@@ -385,10 +480,10 @@ export default function OperationsPage() {
                   required
                 />
                 <Input
-                  label="Shift Notes (optional)"
+                  label="Shift Notes / Pharmacist License Ref"
                   value={openNotes}
                   onChange={(e) => setOpenNotes(e.target.value)}
-                  placeholder="Morning counter #1"
+                  placeholder="Morning counter #1 · SLMC/Pharm Ref"
                 />
                 <Button type="submit" className="w-full" disabled={pending}>
                   <Plus className="h-4 w-4" />
@@ -501,11 +596,27 @@ export default function OperationsPage() {
             )}
           </Card>
         </div>
-      ) : (
+      )}
+
+      {tab === "branches" && (
         <div className="space-y-6">
+          <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="text-xs text-sky-200/85">
+              <strong className="text-sky-50">In-Transit Stock Escrow:</strong>{" "}
+              {escrowSummary.pendingCount} active transfer(s) holding{" "}
+              <span className="font-mono font-semibold text-amber-300">
+                {escrowSummary.inTransitUnits}
+              </span>{" "}
+              unit(s) in transit.
+            </div>
+            <StatusText tone={escrowSummary.pendingCount > 0 ? "warning" : "success"}>
+              {escrowSummary.pendingCount > 0 ? "Escrow Active" : "All Settled"}
+            </StatusText>
+          </Card>
+
           <div className="grid gap-6 lg:grid-cols-2">
             {/* Branch Management */}
-            <Card className="p-5 space-y-4">
+            <Card className="space-y-4 p-5">
               <div className="flex items-center gap-2 border-b border-[#14396b] pb-3">
                 <Building2 className="h-4 w-4 text-brand-400" />
                 <h2 className="text-sm font-semibold text-sky-50">
@@ -581,7 +692,7 @@ export default function OperationsPage() {
             </Card>
 
             {/* Stock Transfer Note Creation */}
-            <Card className="p-5 space-y-4">
+            <Card className="space-y-4 p-5">
               <div className="flex items-center gap-2 border-b border-[#14396b] pb-3">
                 <ArrowRightLeft className="h-4 w-4 text-brand-400" />
                 <h2 className="text-sm font-semibold text-sky-50">
@@ -735,6 +846,170 @@ export default function OperationsPage() {
                 </tbody>
               </Table>
             )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "petty" && (
+        <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
+          <Card className="h-fit space-y-4 p-5">
+            <div className="border-b border-[#11305c] pb-3">
+              <h2 className="text-sm font-semibold text-sky-50">
+                Record Petty Cash Voucher
+              </h2>
+            </div>
+            <form onSubmit={handleRecordExpense} className="space-y-3">
+              <Select
+                label="Expense Category"
+                value={expCategory}
+                onChange={(e) => setExpCategory(e.target.value)}
+              >
+                <option value="Utilities & Packaging">Utilities &amp; Packaging</option>
+                <option value="Courier & Fuel">Courier &amp; Fuel</option>
+                <option value="Cold-Chain Ice Packs">Cold-Chain Ice Packs</option>
+                <option value="Cleaning & Maintenance">Cleaning &amp; Maintenance</option>
+                <option value="Staff Refreshments">Staff Refreshments</option>
+              </Select>
+              <Input
+                label="Description"
+                value={expDesc}
+                onChange={(e) => setExpDesc(e.target.value)}
+                placeholder="e.g. Thermal paper rolls + ice packs"
+                required
+              />
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  label={`Amount (${settings.currency})`}
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={expAmount}
+                  onChange={(e) => setExpAmount(e.target.value)}
+                  required
+                />
+                <Input
+                  label="Voucher Ref"
+                  value={expVoucher}
+                  onChange={(e) => setExpVoucher(e.target.value)}
+                  placeholder="PC-104"
+                />
+              </div>
+              <Button type="submit" className="w-full" disabled={pending}>
+                <Plus className="h-4 w-4" />
+                Record Petty Expense
+              </Button>
+            </form>
+          </Card>
+
+          <Card>
+            <div className="border-b border-[#11305c] px-5 py-3.5">
+              <h2 className="text-sm font-semibold text-sky-50">
+                Petty Cash Expense Ledger ({pettyExpenses.length})
+              </h2>
+            </div>
+            {pettyExpenses.length === 0 ? (
+              <EmptyState message="No petty cash vouchers logged yet." />
+            ) : (
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Timestamp</Th>
+                    <Th>Category</Th>
+                    <Th>Description</Th>
+                    <Th>Voucher</Th>
+                    <Th className="text-right">Amount</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pettyExpenses.map((e) => (
+                    <tr key={e.id}>
+                      <Td className="font-mono text-xs text-sky-300/75">
+                        {e.createdAt.toLocaleString()}
+                      </Td>
+                      <Td className="text-xs text-sky-200">{e.category}</Td>
+                      <Td className="text-xs text-sky-50">{e.description}</Td>
+                      <Td className="font-mono text-xs text-sky-300/75">
+                        {e.voucherRef || "—"}
+                      </Td>
+                      <Td className="text-right font-mono text-xs font-semibold text-rose-300 tabular-nums">
+                        {formatMoney(e.amountCents, settings.currency)}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === "planning" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Supplier AP Aging Calendar (Logic 63) */}
+          <Card>
+            <div className="border-b border-[#11305c] px-5 py-3.5">
+              <h2 className="text-sm font-semibold text-sky-50">
+                Supplier Credit Terms &amp; AP Aging Calendar
+              </h2>
+            </div>
+            {apAging.length === 0 ? (
+              <EmptyState message="No open or received supplier purchase orders." />
+            ) : (
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>PO No.</Th>
+                    <Th>Supplier</Th>
+                    <Th>Due Date</Th>
+                    <Th className="text-right">Payable</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {apAging.map((item) => (
+                    <tr key={item.poId}>
+                      <Td className="font-mono text-xs text-brand-200">{item.poNumber}</Td>
+                      <Td className="text-xs text-sky-50">{item.supplierName}</Td>
+                      <Td className="text-xs">
+                        <StatusText tone={item.overdue ? "danger" : "neutral"}>
+                          {item.dueDate.toLocaleDateString()} ({item.daysRemaining}d)
+                        </StatusText>
+                      </Td>
+                      <Td className="text-right font-mono text-xs font-semibold text-sky-100 tabular-nums">
+                        {formatMoney(item.totalCostCents, settings.currency)}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </Card>
+
+          {/* Hourly Peak Traffic & Shift Planner (Logic 47) */}
+          <Card className="p-5">
+            <div className="mb-3 flex items-center gap-2 border-b border-[#11305c] pb-3">
+              <Users className="h-4 w-4 text-brand-300" />
+              <h2 className="text-sm font-semibold text-sky-50">
+                Hourly Counter Traffic &amp; Pharmacist Shift Planner
+              </h2>
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+              {hourlyTraffic
+                .filter((h) => h.hour >= 7 && h.hour <= 22)
+                .map((h) => (
+                  <div
+                    key={h.hour}
+                    className="rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 text-xs"
+                  >
+                    <p className="font-mono font-semibold text-brand-300">
+                      {String(h.hour).padStart(2, "0")}:00
+                    </p>
+                    <p className="mt-0.5 text-sky-100">{h.count} sale(s)</p>
+                    <p className="text-[10px] text-emerald-300">
+                      Rec: {h.recommendedStaff} staff
+                    </p>
+                  </div>
+                ))}
+            </div>
           </Card>
         </div>
       )}

@@ -1,18 +1,48 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Download, FileSpreadsheet, Loader2, Printer } from "lucide-react";
+import {
+  Archive,
+  Building2,
+  Coins,
+  Download,
+  FileSpreadsheet,
+  Loader2,
+  Lock,
+  Printer,
+  Search,
+  TrendingUp,
+} from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
+import {
+  buildColdArchiveExportPayload,
+  computePreAggregatedDailyStats,
+} from "@/lib/blaze-ops";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { parseRange, toDateInput } from "@/lib/dates";
-import { formatMoney, fromCents } from "@/lib/money";
-import { SaleItemRecord, SaleRecord } from "@/lib/pharmacy-types";
+import {
+  answerExecutiveFinancialQuestion,
+  project30DayCashFlowRunway,
+} from "@/lib/jarvis-ops-finance-skills";
+import { parseNaturalLanguageReportFilter } from "@/lib/jarvis-nlp-ext";
+import { formatMoney, fromCents, SUPPORTED_CURRENCIES } from "@/lib/money";
+import { PaymentMethod, SaleItemRecord, SaleRecord } from "@/lib/pharmacy-types";
+import {
+  computeConsolidatedBranchPnl,
+  computeTrueNetProfitSummary,
+  convertCurrencySnapshot,
+  isPeriodLockedByMonthEndClose,
+  splitOpdAndPharmacyRevenue,
+} from "@/lib/pos-governance";
 import { generateThermalReceiptPdf } from "@/lib/receipt-pdf";
+import { buildAccountingBridgeCsvRows } from "@/lib/security-forensics";
+import { analyzeDeadStockRecovery } from "@/lib/supply-chain-intelligence";
 import {
   Button,
   Card,
   EmptyState,
   PageHeader,
+  Select,
   StatusText,
   Table,
   Td,
@@ -20,21 +50,42 @@ import {
 } from "@/components/ui";
 
 export default function ReportsPage() {
-  const { sales, returns, settings, fetchSaleItems, recordCsvExport } = usePharmacy();
+  const {
+    sales,
+    returns,
+    branches,
+    purchaseOrders,
+    drugsWithStock,
+    stocks,
+    pettyExpenses,
+    auditEvents,
+    settings,
+    fetchSaleItems,
+    recordCsvExport,
+  } = usePharmacy();
 
   const defaultRange = useMemo(() => parseRange(), []);
   const [fromStr, setFromStr] = useState(() => toDateInput(defaultRange.start));
   const [toStr, setToStr] = useState(() => toDateInput(defaultRange.end));
   const [itemsBySale, setItemsBySale] = useState<Record<string, SaleItemRecord[]>>({});
+  const [nlQuery, setNlQuery] = useState("");
+  const [pnlQuestion, setPnlQuestion] = useState("");
+  const [pnlAnswer, setPnlAnswer] = useState<string | null>(null);
+  const [methodFilter, setMethodFilter] = useState<PaymentMethod | "ALL">("ALL");
+  const [fxCurrency, setFxCurrency] = useState(settings.currency || "USD");
 
   const { start, end } = useMemo(() => parseRange(fromStr, toStr), [fromStr, toStr]);
 
   const filteredSales = useMemo(
     () =>
-      sales.filter(
-        (s) => s.createdAt.getTime() >= start.getTime() && s.createdAt.getTime() <= end.getTime(),
-      ),
-    [sales, start, end],
+      sales.filter((s) => {
+        if (s.createdAt.getTime() < start.getTime() || s.createdAt.getTime() > end.getTime()) {
+          return false;
+        }
+        if (methodFilter !== "ALL" && s.paymentMethod !== methodFilter) return false;
+        return true;
+      }),
+    [sales, start, end, methodFilter],
   );
 
   const missingSales = useMemo(
@@ -79,9 +130,44 @@ export default function ReportsPage() {
     [returns, start, end],
   );
 
-  const revenue = useMemo(
-    () => filteredSales.reduce((sum, s) => sum + s.total, 0),
+  const filteredExpenses = useMemo(
+    () =>
+      pettyExpenses.filter(
+        (e) =>
+          e.createdAt.getTime() >= start.getTime() &&
+          e.createdAt.getTime() <= end.getTime(),
+      ),
+    [pettyExpenses, start, end],
+  );
+
+  const truePnl = useMemo(
+    () =>
+      computeTrueNetProfitSummary({
+        sales: filteredSales,
+        pettyExpenses: filteredExpenses,
+        mdrRatePct: settings.mdrRatePct ?? 2.5,
+      }),
+    [filteredSales, filteredExpenses, settings.mdrRatePct],
+  );
+
+  const opdSplit = useMemo(
+    () => splitOpdAndPharmacyRevenue(filteredSales),
     [filteredSales],
+  );
+
+  const branchPnl = useMemo(
+    () => computeConsolidatedBranchPnl(branches, filteredSales, filteredExpenses),
+    [branches, filteredSales, filteredExpenses],
+  );
+
+  const dailyRollup = useMemo(
+    () => computePreAggregatedDailyStats(filteredSales),
+    [filteredSales],
+  );
+
+  const periodLocked = useMemo(
+    () => isPeriodLockedByMonthEndClose(start, settings.closedThroughMonth),
+    [start, settings.closedThroughMonth],
   );
 
   const totalRefunds = useMemo(
@@ -89,11 +175,30 @@ export default function ReportsPage() {
     [filteredReturns],
   );
 
-  const netRevenue = revenue - totalRefunds;
+  const netRevenue = truePnl.grossSalesCents - totalRefunds;
 
-  const totalDiscount = useMemo(
-    () => filteredSales.reduce((sum, s) => sum + s.discount, 0),
-    [filteredSales],
+  const fxConverted = useMemo(
+    () => convertCurrencySnapshot(truePnl.trueNetProfitCents, settings.currency, fxCurrency),
+    [truePnl.trueNetProfitCents, settings.currency, fxCurrency],
+  );
+
+  const cashflowRunway = useMemo(
+    () =>
+      project30DayCashFlowRunway({
+        sales,
+        purchaseOrders,
+        pettyExpenses,
+      }),
+    [sales, purchaseOrders, pettyExpenses],
+  );
+
+  const deadStockCapitalCents = useMemo(
+    () =>
+      analyzeDeadStockRecovery(drugsWithStock, stocks, sales, 60).reduce(
+        (sum, d) => sum + d.capitalTiedCents,
+        0,
+      ),
+    [drugsWithStock, stocks, sales],
   );
 
   const paymentBreakdown = useMemo(() => {
@@ -134,6 +239,30 @@ export default function ReportsPage() {
     setToStr(toDateInput(endD));
   }
 
+  function applyNaturalLanguageFilter(e: React.FormEvent) {
+    e.preventDefault();
+    const parsed = parseNaturalLanguageReportFilter(nlQuery);
+    if (parsed.daysWindow !== null) {
+      applyPreset(parsed.daysWindow);
+    }
+    setMethodFilter(parsed.paymentMethod);
+  }
+
+  function handleColdArchiveDownload() {
+    const payload = buildColdArchiveExportPayload({
+      sales,
+      auditEvents,
+      olderThanDays: 90,
+    });
+    const blob = new Blob([payload.archiveJson], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `raone-cold-archive-90d-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   async function exportCsv() {
     const headers = [
       "Receipt",
@@ -172,6 +301,32 @@ export default function ReportsPage() {
     await recordCsvExport("Sales Line Items", rows.length);
   }
 
+  async function exportErpBridgeCsv() {
+    const matrix = buildAccountingBridgeCsvRows({
+      sales: filteredSales,
+      pettyExpenseTotalCents: truePnl.pettyExpenseCents,
+      currency: settings.currency,
+    });
+    const [headers, ...bodyRows] = matrix;
+    const csv = buildCsv(headers, bodyRows);
+    downloadCsv(`raone-erp-accounting-bridge-${fromStr}-to-${toStr}.csv`, csv);
+    await recordCsvExport("ERP Accounting Bridge", bodyRows.length);
+  }
+
+  function handleExecutiveQa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pnlQuestion.trim()) return;
+    setPnlAnswer(
+      answerExecutiveFinancialQuestion({
+        query: pnlQuestion,
+        currency: settings.currency,
+        pnl: truePnl,
+        cashflow: cashflowRunway,
+        deadStockCapitalCents,
+      }),
+    );
+  }
+
   async function downloadSaleReceipt(sale: SaleRecord) {
     const items = sale.items ?? itemsBySale[sale.id] ?? (await fetchSaleItems(sale.id));
     const bytes = await generateThermalReceiptPdf({
@@ -206,9 +361,30 @@ export default function ReportsPage() {
     <>
       <PageHeader
         title="Financial & Dispensing Reports"
-        subtitle="Audit-ready sales analytics, line-item CSV export, and thermal PDF archive"
+        subtitle="True Net Profit (Batch COGS, VAT, OPD split, Card MDR, Petty Expenses), multi-branch P&L & cold-archive export"
         action={
-          <div className="no-print flex flex-wrap gap-2">
+          <div className="no-print flex flex-wrap items-center gap-2">
+            {periodLocked && (
+              <StatusText tone="warning">
+                Month-End Locked (&lt;= {settings.closedThroughMonth})
+              </StatusText>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleColdArchiveDownload}
+            >
+              <Archive className="h-4 w-4" />
+              Cold Archive JSON
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void exportErpBridgeCsv()}
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              ERP Bridge CSV
+            </Button>
             <Button
               type="button"
               variant="secondary"
@@ -226,8 +402,33 @@ export default function ReportsPage() {
         }
       />
 
-      <Card className="no-print mb-6 p-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+      {/* Natural Language J.A.R.V.I.S Report Filter + Date Picker */}
+      <Card className="no-print mb-6 space-y-4 p-4">
+        <form onSubmit={applyNaturalLanguageFilter} className="flex flex-wrap gap-2">
+          <div className="relative min-w-[240px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-brand-300" />
+            <input
+              value={nlQuery}
+              onChange={(e) => setNlQuery(e.target.value)}
+              placeholder='Ask J.A.R.V.I.S Filter: e.g. "last 7 days card sales", "today cash", "this month insurance"'
+              className="w-full rounded-lg border border-[#1a4885] bg-[#04142b] py-2 pl-9 pr-3 text-sm text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
+            />
+          </div>
+          <Button type="submit" variant="secondary">
+            Apply NL Filter
+          </Button>
+          {methodFilter !== "ALL" && (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setMethodFilter("ALL")}
+            >
+              Clear {methodFilter}
+            </Button>
+          )}
+        </form>
+
+        <div className="flex flex-wrap items-end justify-between gap-4 border-t border-[#14396b] pt-3">
           <div className="flex flex-wrap items-end gap-3">
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium text-sky-200/85">
@@ -267,41 +468,156 @@ export default function ReportsPage() {
         </div>
       </Card>
 
+      {/* Primary KPIs + True Net Profit Waterfall */}
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <Card className="p-5">
-          <p className="text-xs font-medium text-sky-300/75">Gross Revenue</p>
+          <p className="text-xs font-medium text-sky-300/75">Gross Receipts</p>
           <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
-            {formatMoney(revenue, settings.currency)}
+            {formatMoney(truePnl.grossSalesCents, settings.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-sky-300/65">
+            Returns: -{formatMoney(totalRefunds, settings.currency)}
           </p>
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium text-sky-300/75">
-            Returns ({filteredReturns.length})
+          <p className="text-xs font-medium text-sky-300/75">Batch FIFO COGS</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-amber-200 tabular-nums">
+            {formatMoney(truePnl.cogsCents, settings.currency)}
           </p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-rose-300 tabular-nums">
-            -{formatMoney(totalRefunds, settings.currency)}
+          <p className="mt-1 text-[11px] text-sky-300/65">
+            {loadingItems ? "..." : unitsSold} units dispensed
           </p>
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium text-sky-300/75">Net Revenue</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-brand-200 tabular-nums">
+          <p className="text-xs font-medium text-sky-300/75">VAT + OPD Pool</p>
+          <p className="mt-1 font-mono text-xl font-semibold text-sky-100 tabular-nums">
+            {formatMoney(truePnl.vatCollectedCents + opdSplit.opdDoctorPoolCents, settings.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-sky-300/65">
+            OPD Doctor: {formatMoney(opdSplit.opdDoctorPoolCents, settings.currency)}
+          </p>
+        </Card>
+        <Card className="p-5">
+          <p className="text-xs font-medium text-sky-300/75">MDR Fees + Petty Cash</p>
+          <p className="mt-1 font-mono text-xl font-semibold text-rose-300 tabular-nums">
+            -{formatMoney(truePnl.mdrCommissionCents + truePnl.pettyExpenseCents, settings.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-sky-300/65">
+            MDR: {formatMoney(truePnl.mdrCommissionCents, settings.currency)} · Exp:{" "}
+            {formatMoney(truePnl.pettyExpenseCents, settings.currency)}
+          </p>
+        </Card>
+        <Card className="border-emerald-400/35 bg-emerald-500/10 p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-emerald-200">
+            <span>True Net Profit</span>
+            <TrendingUp className="h-4 w-4" />
+          </div>
+          <p className="mt-1 font-mono text-2xl font-semibold text-emerald-300 tabular-nums">
+            {formatMoney(truePnl.trueNetProfitCents, settings.currency)}
+          </p>
+          <p className="mt-1 text-[11px] text-emerald-200/80">
+            {truePnl.netMarginPct}% Net Margin · Net Rev{" "}
             {formatMoney(netRevenue, settings.currency)}
           </p>
         </Card>
-        <Card className="p-5">
-          <p className="text-xs font-medium text-sky-300/75">Units Dispensed</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
-            {loadingItems ? "..." : unitsSold}
-          </p>
-          <p className="mt-1 text-[11px] text-sky-300/65">
-            {filteredSales.length} transactions
-          </p>
+      </div>
+
+      {/* Multi-Currency FX Snapshot + Period Lock Bar */}
+      <Card className="mb-6 flex flex-wrap items-center justify-between gap-4 p-4">
+        <div className="flex items-center gap-2.5 text-xs text-sky-100">
+          <Coins className="h-4 w-4 text-brand-300" />
+          <span>
+            <strong>Multi-Currency FX Snapshot:</strong> True Net Profit ≈{" "}
+            <span className="font-mono font-semibold text-brand-200">
+              {formatMoney(fxConverted.convertedCents, fxCurrency)}
+            </span>{" "}
+            (Rate: {fxConverted.rate} {settings.currency}-&gt;{fxCurrency})
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          {periodLocked && (
+            <span className="inline-flex items-center gap-1 text-xs text-amber-300">
+              <Lock className="h-3.5 w-3.5" />
+              Closed Period
+            </span>
+          )}
+          <div className="w-40">
+            <Select
+              value={fxCurrency}
+              onChange={(e) => setFxCurrency(e.target.value)}
+              aria-label="Preview currency"
+            >
+              {SUPPORTED_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  FX: {c.code}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+      </Card>
+
+      {/* 30-Day Cash-Flow Runway & J.A.R.V.I.S Executive P&L Q&A (Skills 107 & 120) */}
+      <div className="no-print mb-6 grid gap-4 lg:grid-cols-2">
+        <Card className="p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-sky-200">
+              30-Day Cash-Flow Runway Projector
+            </span>
+            <StatusText
+              tone={
+                cashflowRunway.status === "HEALTHY"
+                  ? "success"
+                  : cashflowRunway.status === "TIGHT"
+                    ? "warning"
+                    : "danger"
+              }
+            >
+              {cashflowRunway.status}
+            </StatusText>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded border border-[#14396b] bg-[#04142b] p-2.5">
+              <span className="text-[10px] text-sky-300/75">30d Inflow</span>
+              <p className="font-mono font-semibold text-emerald-300 tabular-nums">
+                {formatMoney(cashflowRunway.projected30dInflowCents, settings.currency)}
+              </p>
+            </div>
+            <div className="rounded border border-[#14396b] bg-[#04142b] p-2.5">
+              <span className="text-[10px] text-sky-300/75">PO Commitments</span>
+              <p className="font-mono font-semibold text-amber-200 tabular-nums">
+                -{formatMoney(cashflowRunway.committedPoOutflowCents, settings.currency)}
+              </p>
+            </div>
+            <div className="rounded border border-[#14396b] bg-[#04142b] p-2.5">
+              <span className="text-[10px] text-sky-300/75">Net Runway</span>
+              <p className="font-mono font-semibold text-sky-50 tabular-nums">
+                {formatMoney(cashflowRunway.projectedNetCashflowCents, settings.currency)}
+              </p>
+            </div>
+          </div>
         </Card>
-        <Card className="p-5">
-          <p className="text-xs font-medium text-sky-300/75">Discounts Granted</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
-            {formatMoney(totalDiscount, settings.currency)}
-          </p>
+
+        <Card className="p-4 space-y-2.5">
+          <span className="block text-xs font-semibold uppercase tracking-wide text-sky-200">
+            Executive Financial Q&amp;A ($0 Instant)
+          </span>
+          <form onSubmit={handleExecutiveQa} className="flex gap-2">
+            <input
+              value={pnlQuestion}
+              onChange={(e) => setPnlQuestion(e.target.value)}
+              placeholder='Ask e.g. "What is true net profit?", "cashflow runway", "dead stock capital"'
+              className="flex-1 rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-1.5 text-xs text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
+            />
+            <Button type="submit" variant="secondary">
+              Ask P&amp;L
+            </Button>
+          </form>
+          {pnlAnswer && (
+            <p className="rounded-lg border border-brand-400/35 bg-brand-600/15 px-3 py-2 text-xs text-sky-100">
+              {pnlAnswer}
+            </p>
+          )}
         </Card>
       </div>
 
@@ -323,6 +639,82 @@ export default function ReportsPage() {
           ))}
         </div>
       </Card>
+
+      {/* Consolidated Multi-Branch P&L + Pre-Aggregated DailyStats Rollup */}
+      <div className="mb-6 grid gap-6 lg:grid-cols-2">
+        <Card>
+          <div className="flex items-center gap-2 border-b border-[#11305c] px-5 py-3.5">
+            <Building2 className="h-4 w-4 text-brand-300" />
+            <h2 className="text-sm font-semibold text-sky-50">
+              Consolidated Multi-Branch P&amp;L
+            </h2>
+          </div>
+          {branchPnl.length === 0 ? (
+            <EmptyState message="No branches configured." />
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Branch</Th>
+                  <Th>Sales</Th>
+                  <Th>Revenue</Th>
+                  <Th className="text-right">Net Profit</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {branchPnl.map((b) => (
+                  <tr key={b.branchId}>
+                    <Td className="text-xs font-medium text-sky-50">{b.branchName}</Td>
+                    <Td className="font-mono text-xs tabular-nums">{b.salesCount}</Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {formatMoney(b.revenueCents, settings.currency)}
+                    </Td>
+                    <Td className="text-right font-mono text-xs font-semibold text-emerald-300 tabular-nums">
+                      {formatMoney(b.netProfitCents, settings.currency)}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </Card>
+
+        <Card>
+          <div className="border-b border-[#11305c] px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-sky-50">
+              Pre-Aggregated DailyStats Rollup ({dailyRollup.length} day(s))
+            </h2>
+          </div>
+          {dailyRollup.length === 0 ? (
+            <EmptyState message="No sales days in selected range." />
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Date</Th>
+                  <Th>Receipts</Th>
+                  <Th>Revenue</Th>
+                  <Th className="text-right">Gross Profit</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {dailyRollup.slice(0, 7).map((d) => (
+                  <tr key={d.dateIso}>
+                    <Td className="font-mono text-xs text-sky-200">{d.dateIso}</Td>
+                    <Td className="font-mono text-xs tabular-nums">{d.salesCount}</Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {formatMoney(d.revenueCents, settings.currency)}
+                    </Td>
+                    <Td className="text-right font-mono text-xs font-semibold text-brand-200 tabular-nums">
+                      {formatMoney(d.profitCents, settings.currency)}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </Card>
+      </div>
 
       {topDrugs.length > 0 && (
         <Card className="mb-6">

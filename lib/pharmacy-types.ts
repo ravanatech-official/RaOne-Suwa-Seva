@@ -93,6 +93,12 @@ export const SCHEDULE_CLASSES: { value: ScheduleClass; label: string }[] = [
   { value: "NARCOTIC_S3", label: "Schedule III (Narcotic)" },
 ];
 
+export type PregnancyCategory = "A" | "B" | "C" | "D" | "X";
+export type AbcClass = "A" | "B" | "C";
+export type VedClass = "V" | "E" | "D";
+export type LoyaltyTier = "SILVER" | "GOLD" | "PLATINUM";
+export type DeliveryStatus = "PENDING" | "DISPATCHED" | "DELIVERED" | "CANCELLED";
+
 export const DEFAULT_SETTINGS: PharmacySettings = {
   companyName: "Ravana Tech",
   appName: "RaOne Suwa Seva",
@@ -105,6 +111,15 @@ export const DEFAULT_SETTINGS: PharmacySettings = {
   requireStepUpForSensitive: false,
   webhookUrl: "",
   loyaltyEarnRate: 1,
+  minMarginFloorPct: 8,
+  safeDropThresholdCents: 150000,
+  enableAutoBlurPrivacy: true,
+  dailyReadBudgetLimit: 45000,
+  vatRatePct: 0,
+  mdrRatePct: 2.5,
+  canaryFlags: "clinical_v2,agent_autopilot,jarvis_nlp",
+  whitelistedTerminals: "",
+  closedThroughMonth: "",
 };
 
 export interface UserProfile {
@@ -129,6 +144,7 @@ export interface SupplierRecord {
   email?: string;
   address?: string;
   location?: string;
+  creditTermDays?: number;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
@@ -146,6 +162,19 @@ export interface DrugRecord {
   reorderLevel: number;
   isControlled?: boolean;
   scheduleClass?: ScheduleClass;
+  // Extended Pharmacology & Enterprise Fields (all optional for suwaseva-db compatibility)
+  ceilingPriceCents?: number;
+  vatExempt?: boolean;
+  taxRatePct?: number;
+  packSize?: number;
+  subUnitName?: string;
+  maxDailyDoseMg?: number;
+  pregnancyCategory?: PregnancyCategory;
+  renalAdjustEgfr?: number;
+  isColdChain?: boolean;
+  abcClass?: AbcClass;
+  vedClass?: VedClass;
+  genericGroup?: string;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
@@ -163,6 +192,12 @@ export interface StockBatchRecord {
   remaining: number;
   buyingPrice: number; // integer cents
   sellingPrice: number; // integer cents
+  mrpCents?: number;
+  tempMinC?: number;
+  tempMaxC?: number;
+  lastTempC?: number;
+  lastTempAt?: Date;
+  isConsignment?: boolean;
   expiryDate: Date;
   quarantined: boolean;
   createdBy: string;
@@ -202,6 +237,14 @@ export interface SaleRecord {
   insuranceProvider?: string;
   insurancePolicyNo?: string;
   insuranceClaimCents?: number;
+  idempotencyKey?: string;
+  splitTendersJson?: string;
+  opdFeeCents?: number;
+  vatCents?: number;
+  cogsCents?: number;
+  mdrFeeCents?: number;
+  hmacSignature?: string;
+  voided?: boolean;
   itemCount: number;
   soldBy: string;
   soldByName: string;
@@ -219,6 +262,7 @@ export interface DebtorRecord {
   amountOwed: number;
   deposit: number;
   settled: boolean;
+  creditLimitCents?: number;
   dueDate?: Date | null;
   createdBy: string;
   createdAt: Date;
@@ -251,6 +295,15 @@ export interface PharmacySettings {
   requireStepUpForSensitive?: boolean;
   webhookUrl?: string;
   loyaltyEarnRate?: number;
+  minMarginFloorPct?: number;
+  safeDropThresholdCents?: number;
+  enableAutoBlurPrivacy?: boolean;
+  dailyReadBudgetLimit?: number;
+  vatRatePct?: number;
+  mdrRatePct?: number;
+  canaryFlags?: string;
+  whitelistedTerminals?: string;
+  closedThroughMonth?: string;
 }
 
 export interface BranchRecord {
@@ -348,6 +401,10 @@ export interface ShiftRecord {
   expectedCashCents: number;
   actualCashCents?: number;
   varianceCents?: number;
+  noSaleOpens?: number;
+  safeDropTotalCents?: number;
+  coldChainVerified?: boolean;
+  pharmacistLicenseNo?: string;
   status: ShiftStatus;
   notes?: string;
   managerApprovedBy?: string;
@@ -362,6 +419,8 @@ export interface LoyaltyCustomerRecord {
   points: number;
   lifetimeSpendCents: number;
   visits: number;
+  tierOverride?: LoyaltyTier;
+  pointsExpiresAt?: Date;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
@@ -396,3 +455,80 @@ export interface AiProposalRecord {
   createdAt: Date;
   updatedAt: Date;
 }
+
+export interface ColdChainLogRecord {
+  id: string;
+  unitName: string;
+  tempCelsius: number;
+  inRange: boolean;
+  excursionBatchesFlagged: number;
+  notes?: string;
+  recordedBy: string;
+  recordedByName: string;
+  createdAt: Date;
+}
+
+export interface PettyExpenseRecord {
+  id: string;
+  category: string;
+  description: string;
+  amountCents: number;
+  voucherRef?: string;
+  branchId?: string;
+  recordedBy: string;
+  recordedByName: string;
+  createdAt: Date;
+}
+
+export interface NarcoticWastageRecord {
+  id: string;
+  drugId: string;
+  drugName: string;
+  batchNo?: string;
+  quantity: number;
+  reason: string;
+  witnessName: string;
+  witnessRegNo: string;
+  recordedBy: string;
+  recordedByName: string;
+  createdAt: Date;
+}
+
+export interface PatientFamilyRecord {
+  id: string;
+  householdName: string;
+  primaryPhone: string;
+  membersSummary: string;
+  sharedAllergies?: string;
+  chronicConditions?: string;
+  adherenceScore?: number;
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface DeliveryDispatchRecord {
+  id: string;
+  saleSerial: string;
+  patientName: string;
+  patientPhone: string;
+  address: string;
+  riderName: string;
+  otpCode: string;
+  status: DeliveryStatus;
+  notes?: string;
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SubscriptionPackRecord {
+  id: string;
+  patientName: string;
+  patientPhone: string;
+  regimenSummary: string;
+  cycleDays: number;
+  nextDueDate: Date;
+  status: "DUE" | "PACKED" | "DISPENSED";
+}
+

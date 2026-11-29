@@ -276,11 +276,11 @@ export function DialogModal({
     >
       <div
         className={clsx(
-          "w-full rounded-xl border border-[#1a4885] bg-[#071a36] shadow-[0_24px_60px_-15px_rgba(0,120,212,0.5)]",
+          "flex max-h-[90vh] w-full flex-col rounded-xl border border-[#1a4885] bg-[#071a36] shadow-[0_24px_60px_-15px_rgba(0,120,212,0.5)]",
           maxWidth,
         )}
       >
-        <div className="flex items-center justify-between border-b border-[#14396b] px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#14396b] px-5 py-4">
           <h3 className="text-base font-semibold text-sky-50">{title}</h3>
           <button
             type="button"
@@ -291,7 +291,7 @@ export function DialogModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="p-5">{children}</div>
+        <div className="overflow-y-auto p-5">{children}</div>
       </div>
     </div>
   );

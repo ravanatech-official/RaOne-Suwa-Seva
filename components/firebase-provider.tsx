@@ -28,9 +28,10 @@ import {
   query,
   Timestamp,
 } from "firebase/firestore";
-import { runAutonomousPharmacyScan } from "@/lib/agent-engine";
+import { recordAgentFeedback, runAutonomousPharmacyScan } from "@/lib/agent-engine";
 import type { SanitizedTelemetryDigest } from "@/lib/ai-sanitizer";
 import type { FieldChange } from "@/lib/audit-diff";
+import { trackBlazeRead } from "@/lib/blaze-ops";
 import { sha256HexSync } from "@/lib/crypto-audit";
 import {
   auth,
@@ -42,6 +43,7 @@ import {
   testConnection,
 } from "@/lib/firebase";
 import {
+  anonymizeDebtorPii as fsAnonymizeDebtorPii,
   appendAuditEvent,
   approveCashierShift as fsApproveCashierShift,
   closeCashierShift as fsCloseCashierShift,
@@ -49,6 +51,7 @@ import {
   completeStockTransfer as fsCompleteStockTransfer,
   computeDrugsWithLiveStock,
   createCreditDebtor as fsCreateCreditDebtor,
+  createDeliveryDispatch as fsCreateDeliveryDispatch,
   createPurchaseOrder as fsCreatePurchaseOrder,
   createStockTransfer as fsCreateStockTransfer,
   DEFAULT_MAIN_BRANCH_ID,
@@ -59,12 +62,16 @@ import {
   importStocksBulk as fsImportStocksBulk,
   importSuppliersBulk as fsImportSuppliersBulk,
   isBootstrapEmail,
+  logColdChainReading as fsLogColdChainReading,
   openCashierShift as fsOpenCashierShift,
   type PosSaleInput,
   processSaleReturn as fsProcessSaleReturn,
   receivePurchaseOrderGrn as fsReceivePurchaseOrderGrn,
   receiveStockBatch as fsReceiveStockBatch,
   recordDebtorRepayment as fsRecordDebtorRepayment,
+  recordNarcoticWastage as fsRecordNarcoticWastage,
+  recordNoSaleDrawerOpen as fsRecordNoSaleDrawerOpen,
+  recordPettyExpense as fsRecordPettyExpense,
   registerStaffSession,
   removeDrug as fsRemoveDrug,
   removeStockBatch as fsRemoveStockBatch,
@@ -74,12 +81,14 @@ import {
   saveAiProposalsBatch as fsSaveAiProposalsBatch,
   saveBranch as fsSaveBranch,
   saveDrug as fsSaveDrug,
+  savePatientFamily as fsSavePatientFamily,
   savePharmacySettings as fsSavePharmacySettings,
   saveSupplier as fsSaveSupplier,
   seedStarterPharmacyCatalog as fsSeedStarterPharmacyCatalog,
   setAuditChainHeadHash,
   setConfiguredWebhookUrl,
   toggleStockQuarantine as fsToggleStockQuarantine,
+  updateDeliveryDispatchStatus as fsUpdateDeliveryDispatchStatus,
   updatePurchaseOrderStatus as fsUpdatePurchaseOrderStatus,
   updateStaffMember as fsUpdateStaffMember,
   updateUserSecurityProfile as fsUpdateUserSecurityProfile,
@@ -89,22 +98,28 @@ import {
   createInitialDemoState,
   DEMO_ACTOR,
   DEMO_PROFILE,
+  demoAnonymizeDebtorPii,
   demoApproveCashierShift,
   demoCloseCashierShift,
   demoCompletePosSale,
   demoCompleteStockTransfer,
   demoCreateCreditDebtor,
+  demoCreateDeliveryDispatch,
   demoCreatePurchaseOrder,
   demoCreateStockTransfer,
   demoImportDrugsBulk,
   demoImportStocksBulk,
   demoImportSuppliersBulk,
   demoLogActivity,
+  demoLogColdChainReading,
   demoOpenCashierShift,
   demoProcessSaleReturn,
   demoReceivePurchaseOrderGrn,
   demoReceiveStockBatch,
   demoRecordDebtorRepayment,
+  demoRecordNarcoticWastage,
+  demoRecordNoSaleDrawerOpen,
+  demoRecordPettyExpense,
   demoRemoveDrug,
   demoRemoveStockBatch,
   demoRemoveSupplier,
@@ -113,9 +128,11 @@ import {
   demoSaveAiProposals,
   demoSaveBranch,
   demoSaveDrug,
+  demoSavePatientFamily,
   demoSavePharmacySettings,
   demoSaveSupplier,
   demoToggleStockQuarantine,
+  demoUpdateDeliveryDispatchStatus,
   demoUpdatePurchaseOrderStatus,
   demoUpdateStaffMember,
   type DemoSandboxState,
@@ -130,12 +147,18 @@ import {
   AiProposalRecord,
   AuditEventRecord,
   BranchRecord,
+  ColdChainLogRecord,
   ControlledRegisterRecord,
   DebtorRecord,
   DEFAULT_SETTINGS,
+  DeliveryDispatchRecord,
+  DeliveryStatus,
   DrugRecord,
   DrugWithLiveStock,
   LoyaltyCustomerRecord,
+  NarcoticWastageRecord,
+  PatientFamilyRecord,
+  PettyExpenseRecord,
   PharmacySettings,
   PurchaseOrderRecord,
   PurchaseOrderStatus,
@@ -205,6 +228,11 @@ interface PharmacyContextValue {
   loyaltyCustomers: LoyaltyCustomerRecord[];
   sessions: SessionRecord[];
   aiProposals: AiProposalRecord[];
+  coldChainLogs: ColdChainLogRecord[];
+  pettyExpenses: PettyExpenseRecord[];
+  narcoticWastage: NarcoticWastageRecord[];
+  patientFamilies: PatientFamilyRecord[];
+  deliveries: DeliveryDispatchRecord[];
   agentDigest: SanitizedTelemetryDigest;
   // Global J.A.R.V.I.S Copilot State
   jarvisOpen: boolean;
@@ -396,6 +424,52 @@ interface PharmacyContextValue {
   runAutonomousScan: () => Promise<number>;
   approveAiProposal: (proposal: AiProposalRecord) => Promise<void>;
   dismissAiProposal: (proposal: AiProposalRecord) => Promise<void>;
+  logColdChainReading: (input: {
+    unitName: string;
+    tempCelsius: number;
+    excursionBatchIds: string[];
+    notes?: string;
+  }) => Promise<void>;
+  recordPettyExpense: (input: {
+    category: string;
+    description: string;
+    amountCents: number;
+    voucherRef?: string;
+    branchId?: string;
+  }) => Promise<void>;
+  recordNarcoticWastage: (input: {
+    drugId: string;
+    drugName: string;
+    batchNo?: string;
+    quantity: number;
+    reason: string;
+    witnessName: string;
+    witnessRegNo: string;
+  }) => Promise<void>;
+  savePatientFamily: (input: {
+    id?: string;
+    householdName: string;
+    primaryPhone: string;
+    membersSummary: string;
+    sharedAllergies?: string;
+    chronicConditions?: string;
+    adherenceScore?: number;
+  }) => Promise<void>;
+  createDeliveryDispatch: (input: {
+    saleSerial: string;
+    patientName: string;
+    patientPhone: string;
+    address: string;
+    riderName: string;
+    notes?: string;
+  }) => Promise<void>;
+  updateDeliveryDispatchStatus: (
+    deliveryId: string,
+    saleSerial: string,
+    status: DeliveryStatus,
+  ) => Promise<void>;
+  recordNoSaleDrawerOpen: (reason: string) => Promise<void>;
+  anonymizeDebtorPii: (debtorId: string, originalName: string) => Promise<void>;
 }
 
 const PharmacyContext = createContext<PharmacyContextValue | null>(null);
@@ -468,6 +542,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [loyaltyCustomers, setLoyaltyCustomers] = useState<LoyaltyCustomerRecord[]>([]);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [aiProposals, setAiProposals] = useState<AiProposalRecord[]>([]);
+  const [coldChainLogs, setColdChainLogs] = useState<ColdChainLogRecord[]>([]);
+  const [pettyExpenses, setPettyExpenses] = useState<PettyExpenseRecord[]>([]);
+  const [narcoticWastage, setNarcoticWastage] = useState<NarcoticWastageRecord[]>([]);
+  const [patientFamilies, setPatientFamilies] = useState<PatientFamilyRecord[]>([]);
+  const [deliveries, setDeliveries] = useState<DeliveryDispatchRecord[]>([]);
   const [jarvisOpen, setJarvisOpen] = useState(false);
   const [jarvisCartQueue, setJarvisCartQueue] = useState<JarvisCartQueueItem[]>([]);
 
@@ -624,6 +703,12 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         setShifts([]);
         setLoyaltyCustomers([]);
         setSessions([]);
+        setAiProposals([]);
+        setColdChainLogs([]);
+        setPettyExpenses([]);
+        setNarcoticWastage([]);
+        setPatientFamilies([]);
+        setDeliveries([]);
         loggedLoginUidRef.current = null;
         const hasPersistedDemo =
           typeof window !== "undefined" &&
@@ -780,6 +865,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       onSnapshot(
         doc(db, "settings", "pharmacy"),
         (snap) => {
+          trackBlazeRead(1);
           if (snap.exists()) {
             const d = snap.data();
             const nextSettings: PharmacySettings = {
@@ -794,6 +880,18 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               requireStepUpForSensitive: Boolean(d.requireStepUpForSensitive),
               webhookUrl: d.webhookUrl || "",
               loyaltyEarnRate: d.loyaltyEarnRate ?? DEFAULT_SETTINGS.loyaltyEarnRate,
+              minMarginFloorPct: d.minMarginFloorPct ?? DEFAULT_SETTINGS.minMarginFloorPct,
+              safeDropThresholdCents:
+                d.safeDropThresholdCents ?? DEFAULT_SETTINGS.safeDropThresholdCents,
+              enableAutoBlurPrivacy:
+                d.enableAutoBlurPrivacy ?? DEFAULT_SETTINGS.enableAutoBlurPrivacy,
+              dailyReadBudgetLimit:
+                d.dailyReadBudgetLimit ?? DEFAULT_SETTINGS.dailyReadBudgetLimit,
+              vatRatePct: d.vatRatePct ?? DEFAULT_SETTINGS.vatRatePct,
+              mdrRatePct: d.mdrRatePct ?? DEFAULT_SETTINGS.mdrRatePct,
+              canaryFlags: d.canaryFlags ?? DEFAULT_SETTINGS.canaryFlags,
+              whitelistedTerminals: d.whitelistedTerminals ?? "",
+              closedThroughMonth: d.closedThroughMonth ?? "",
             };
             setSettings(nextSettings);
             setConfiguredWebhookUrl(nextSettings.webhookUrl);
@@ -807,6 +905,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       onSnapshot(
         query(collection(db, "drugs"), orderBy("name", "asc")),
         (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
           setDrugs(
             snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -822,6 +921,18 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 reorderLevel: d.reorderLevel ?? 10,
                 isControlled: Boolean(d.isControlled),
                 scheduleClass: d.scheduleClass,
+                ceilingPriceCents: d.ceilingPriceCents,
+                vatExempt: d.vatExempt,
+                taxRatePct: d.taxRatePct,
+                packSize: d.packSize,
+                subUnitName: d.subUnitName,
+                maxDailyDoseMg: d.maxDailyDoseMg,
+                pregnancyCategory: d.pregnancyCategory,
+                renalAdjustEgfr: d.renalAdjustEgfr,
+                isColdChain: Boolean(d.isColdChain),
+                abcClass: d.abcClass,
+                vedClass: d.vedClass,
+                genericGroup: d.genericGroup,
                 createdBy: d.createdBy,
                 createdAt: toDate(d.createdAt),
                 updatedAt: toDate(d.updatedAt),
@@ -837,6 +948,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       onSnapshot(
         query(collection(db, "stocks"), orderBy("expiryDate", "asc")),
         (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
           setStocks(
             snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -852,6 +964,12 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 remaining: d.remaining,
                 buyingPrice: d.buyingPrice,
                 sellingPrice: d.sellingPrice,
+                mrpCents: d.mrpCents,
+                tempMinC: d.tempMinC,
+                tempMaxC: d.tempMaxC,
+                lastTempC: d.lastTempC,
+                lastTempAt: d.lastTempAt ? toDate(d.lastTempAt) : undefined,
+                isConsignment: Boolean(d.isConsignment),
                 expiryDate: toDate(d.expiryDate),
                 quarantined: Boolean(d.quarantined),
                 createdBy: d.createdBy,
@@ -869,6 +987,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       onSnapshot(
         query(collection(db, "suppliers"), orderBy("name", "asc")),
         (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
           setSuppliers(
             snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -879,6 +998,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 email: d.email,
                 address: d.address,
                 location: d.location,
+                creditTermDays: d.creditTermDays,
                 createdBy: d.createdBy,
                 createdAt: toDate(d.createdAt),
                 updatedAt: toDate(d.updatedAt),
@@ -892,8 +1012,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, "sales"), orderBy("createdAt", "desc")),
+        query(collection(db, "sales"), orderBy("createdAt", "desc"), limit(250)),
         (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
           setSales(
             snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -913,6 +1034,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 insuranceProvider: d.insuranceProvider,
                 insurancePolicyNo: d.insurancePolicyNo,
                 insuranceClaimCents: d.insuranceClaimCents,
+                idempotencyKey: d.idempotencyKey,
+                splitTendersJson: d.splitTendersJson,
+                opdFeeCents: d.opdFeeCents,
+                vatCents: d.vatCents,
+                cogsCents: d.cogsCents,
+                mdrFeeCents: d.mdrFeeCents,
+                hmacSignature: d.hmacSignature,
+                voided: Boolean(d.voided),
                 itemCount: d.itemCount ?? 0,
                 soldBy: d.soldBy,
                 soldByName: d.soldByName || "Staff",
@@ -929,6 +1058,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       onSnapshot(
         query(collection(db, "debtors"), orderBy("createdAt", "desc")),
         (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
           setDebtors(
             snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -942,6 +1072,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 amountOwed: d.amountOwed,
                 deposit: d.deposit,
                 settled: Boolean(d.settled),
+                creditLimitCents: d.creditLimitCents,
                 dueDate: d.dueDate ? toDate(d.dueDate) : null,
                 createdBy: d.createdBy,
                 createdAt: toDate(d.createdAt),
@@ -981,7 +1112,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, "stockTransfers"), orderBy("createdAt", "desc")),
+        query(collection(db, "stockTransfers"), orderBy("createdAt", "desc"), limit(80)),
         (snap) => {
           setStockTransfers(
             snap.docs.map((docSnap) => {
@@ -1011,7 +1142,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, "controlledRegister"), orderBy("createdAt", "desc")),
+        query(collection(db, "controlledRegister"), orderBy("createdAt", "desc"), limit(120)),
         (snap) => {
           setControlledRegister(
             snap.docs.map((docSnap) => {
@@ -1041,7 +1172,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, "returns"), orderBy("createdAt", "desc")),
+        query(collection(db, "returns"), orderBy("createdAt", "desc"), limit(100)),
         (snap) => {
           setReturns(
             snap.docs.map((docSnap) => {
@@ -1070,7 +1201,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, "shifts"), orderBy("openedAt", "desc")),
+        query(collection(db, "shifts"), orderBy("openedAt", "desc"), limit(60)),
         (snap) => {
           setShifts(
             snap.docs.map((docSnap) => {
@@ -1084,6 +1215,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 expectedCashCents: d.expectedCashCents,
                 actualCashCents: d.actualCashCents,
                 varianceCents: d.varianceCents,
+                noSaleOpens: d.noSaleOpens,
+                safeDropTotalCents: d.safeDropTotalCents,
+                coldChainVerified: d.coldChainVerified,
+                pharmacistLicenseNo: d.pharmacistLicenseNo,
                 status: d.status,
                 notes: d.notes,
                 managerApprovedBy: d.managerApprovedBy,
@@ -1099,7 +1234,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, "loyaltyCustomers"), orderBy("updatedAt", "desc")),
+        query(collection(db, "loyaltyCustomers"), orderBy("updatedAt", "desc"), limit(120)),
         (snap) => {
           setLoyaltyCustomers(
             snap.docs.map((docSnap) => {
@@ -1111,6 +1246,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 points: d.points ?? 0,
                 lifetimeSpendCents: d.lifetimeSpendCents ?? 0,
                 visits: d.visits ?? 0,
+                tierOverride: d.tierOverride,
                 createdBy: d.createdBy,
                 createdAt: toDate(d.createdAt),
                 updatedAt: toDate(d.updatedAt),
@@ -1119,6 +1255,142 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           );
         },
         (error) => reportSnapshotError(error, OperationType.LIST, "loyaltyCustomers"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "coldChainLogs"), orderBy("createdAt", "desc"), limit(60)),
+        (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
+          setColdChainLogs(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                unitName: d.unitName,
+                tempCelsius: d.tempCelsius,
+                inRange: Boolean(d.inRange),
+                excursionBatchesFlagged: d.excursionBatchesFlagged ?? 0,
+                notes: d.notes,
+                recordedBy: d.recordedBy,
+                recordedByName: d.recordedByName || "Staff",
+                createdAt: toDate(d.createdAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "coldChainLogs"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "pettyExpenses"), orderBy("createdAt", "desc"), limit(60)),
+        (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
+          setPettyExpenses(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                category: d.category,
+                description: d.description,
+                amountCents: d.amountCents ?? 0,
+                voucherRef: d.voucherRef,
+                branchId: d.branchId,
+                recordedBy: d.recordedBy,
+                recordedByName: d.recordedByName || "Staff",
+                createdAt: toDate(d.createdAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "pettyExpenses"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "narcoticWastage"), orderBy("createdAt", "desc"), limit(60)),
+        (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
+          setNarcoticWastage(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                drugId: d.drugId,
+                drugName: d.drugName,
+                batchNo: d.batchNo,
+                quantity: d.quantity ?? 0,
+                reason: d.reason,
+                witnessName: d.witnessName,
+                witnessRegNo: d.witnessRegNo,
+                recordedBy: d.recordedBy,
+                recordedByName: d.recordedByName || "Staff",
+                createdAt: toDate(d.createdAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "narcoticWastage"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "patientFamilies"), orderBy("updatedAt", "desc"), limit(60)),
+        (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
+          setPatientFamilies(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                householdName: d.householdName,
+                primaryPhone: d.primaryPhone,
+                membersSummary: d.membersSummary,
+                sharedAllergies: d.sharedAllergies,
+                chronicConditions: d.chronicConditions,
+                adherenceScore: d.adherenceScore,
+                createdBy: d.createdBy,
+                createdAt: toDate(d.createdAt),
+                updatedAt: toDate(d.updatedAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "patientFamilies"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "deliveries"), orderBy("createdAt", "desc"), limit(60)),
+        (snap) => {
+          trackBlazeRead(Math.max(1, snap.docChanges().length));
+          setDeliveries(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                saleSerial: d.saleSerial,
+                patientName: d.patientName,
+                patientPhone: d.patientPhone,
+                address: d.address,
+                riderName: d.riderName,
+                otpCode: d.otpCode,
+                status: d.status,
+                notes: d.notes,
+                createdBy: d.createdBy,
+                createdAt: toDate(d.createdAt),
+                updatedAt: toDate(d.updatedAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "deliveries"),
       ),
     );
 
@@ -1340,6 +1612,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const effectiveLoyaltyCustomers = isDemo ? demoState.loyaltyCustomers : loyaltyCustomers;
   const effectiveSessions = isDemo ? demoState.sessions : sessions;
   const effectiveAiProposals = isDemo ? demoState.aiProposals : aiProposals;
+  const effectiveColdChainLogs = isDemo ? demoState.coldChainLogs : coldChainLogs;
+  const effectivePettyExpenses = isDemo ? demoState.pettyExpenses : pettyExpenses;
+  const effectiveNarcoticWastage = isDemo ? demoState.narcoticWastage : narcoticWastage;
+  const effectivePatientFamilies = isDemo ? demoState.patientFamilies : patientFamilies;
+  const effectiveDeliveries = isDemo ? demoState.deliveries : deliveries;
 
   const drugsWithStock = useMemo(
     () => computeDrugsWithLiveStock(effectiveDrugs, effectiveStocks, activeBranchId),
@@ -2134,6 +2411,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       // Proceed to mark proposal approved & audited even if payload was advisory-only
     }
 
+    recordAgentFeedback(proposal.type, "APPROVED");
     if (isDemo) {
       setDemoState((prev) => demoReviewAiProposal(prev, proposal, "APPROVED"));
       return;
@@ -2143,11 +2421,91 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   async function dismissAiProposal(proposal: AiProposalRecord): Promise<void> {
     if (proposal.status !== "PENDING") return;
+    recordAgentFeedback(proposal.type, "DISMISSED");
     if (isDemo) {
       setDemoState((prev) => demoReviewAiProposal(prev, proposal, "DISMISSED"));
       return;
     }
     await fsReviewAiProposal(getActor(), proposal, "DISMISSED");
+  }
+
+  async function logColdChainReading(
+    input: Parameters<PharmacyContextValue["logColdChainReading"]>[0],
+  ): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoLogColdChainReading(prev, input));
+      return;
+    }
+    await fsLogColdChainReading(getActor(), input);
+  }
+
+  async function recordPettyExpense(
+    input: Parameters<PharmacyContextValue["recordPettyExpense"]>[0],
+  ): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoRecordPettyExpense(prev, input));
+      return;
+    }
+    await fsRecordPettyExpense(getActor(), input);
+  }
+
+  async function recordNarcoticWastage(
+    input: Parameters<PharmacyContextValue["recordNarcoticWastage"]>[0],
+  ): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoRecordNarcoticWastage(prev, input));
+      return;
+    }
+    await fsRecordNarcoticWastage(getActor(), input);
+  }
+
+  async function savePatientFamily(
+    input: Parameters<PharmacyContextValue["savePatientFamily"]>[0],
+  ): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoSavePatientFamily(prev, input));
+      return;
+    }
+    await fsSavePatientFamily(getActor(), input);
+  }
+
+  async function createDeliveryDispatch(
+    input: Parameters<PharmacyContextValue["createDeliveryDispatch"]>[0],
+  ): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoCreateDeliveryDispatch(prev, input));
+      return;
+    }
+    await fsCreateDeliveryDispatch(getActor(), input);
+  }
+
+  async function updateDeliveryDispatchStatus(
+    deliveryId: string,
+    saleSerial: string,
+    status: DeliveryStatus,
+  ): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoUpdateDeliveryDispatchStatus(prev, deliveryId, status));
+      return;
+    }
+    await fsUpdateDeliveryDispatchStatus(getActor(), deliveryId, saleSerial, status);
+  }
+
+  async function recordNoSaleDrawerOpen(reason: string): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoRecordNoSaleDrawerOpen(prev, reason));
+      return;
+    }
+    const openShift = effectiveShifts.find((s) => s.status === "OPEN");
+    await fsRecordNoSaleDrawerOpen(getActor(), openShift, reason);
+  }
+
+  async function anonymizeDebtorPii(debtorId: string, originalName: string): Promise<void> {
+    if (isDemo) {
+      setDemoState((prev) => demoAnonymizeDebtorPii(prev, debtorId));
+      return;
+    }
+    await fsAnonymizeDebtorPii(getActor(), debtorId, originalName);
   }
 
   const value: PharmacyContextValue = {
@@ -2193,6 +2551,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     loyaltyCustomers: effectiveLoyaltyCustomers,
     sessions: effectiveSessions,
     aiProposals: effectiveAiProposals,
+    coldChainLogs: effectiveColdChainLogs,
+    pettyExpenses: effectivePettyExpenses,
+    narcoticWastage: effectiveNarcoticWastage,
+    patientFamilies: effectivePatientFamilies,
+    deliveries: effectiveDeliveries,
     agentDigest: agentScanSnapshot.digest,
     jarvisOpen,
     setJarvisOpen,
@@ -2242,6 +2605,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     runAutonomousScan,
     approveAiProposal,
     dismissAiProposal,
+    logColdChainReading,
+    recordPettyExpense,
+    recordNarcoticWastage,
+    savePatientFamily,
+    createDeliveryDispatch,
+    updateDeliveryDispatchStatus,
+    recordNoSaleDrawerOpen,
+    anonymizeDebtorPii,
   };
 
   return <PharmacyContext.Provider value={value}>{children}</PharmacyContext.Provider>;

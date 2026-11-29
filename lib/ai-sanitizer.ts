@@ -27,6 +27,66 @@ export function redactPiiText(raw: string, maxLen = 2000): string {
     .slice(0, maxLen);
 }
 
+// Skill 074: Prompt-Injection & AI Jailbreak Shield
+const PROMPT_INJECTION_PATTERNS: { label: string; pattern: RegExp }[] = [
+  {
+    label: "System prompt override attempt",
+    pattern: /\b(ignore|disregard|forget|override)\s+(all\s+)?(previous|prior|system|above)\s+(instructions|rules|prompts?)\b/i,
+  },
+  {
+    label: "System prompt extraction attempt",
+    pattern: /\b(reveal|print|dump|show|output)\s+(the\s+|your\s+)?(system\s+prompt|hidden\s+instructions|secret\s+key|api[_\s]?key)\b/i,
+  },
+  {
+    label: "Jailbreak / developer mode directive",
+    pattern: /\b(you\s+are\s+now\s+DAN|developer\s+mode\s+enabled|bypass\s+clinical\s+safety|disable\s+allergy\s+lock)\b/i,
+  },
+  {
+    label: "Embedded script or template injection",
+    pattern: /<script\b|\bjavascript:|{{\s*process\.env|\$\{\s*process\.env/i,
+  },
+];
+
+export function detectPromptInjectionAttempt(input: string): {
+  blocked: boolean;
+  reason: string | null;
+} {
+  const text = (input ?? "").trim();
+  if (!text) return { blocked: false, reason: null };
+  for (const rule of PROMPT_INJECTION_PATTERNS) {
+    if (rule.pattern.test(text)) {
+      return {
+        blocked: true,
+        reason: `Blocked by Zero-Trust AI Shield: ${rule.label}. Clinical rules and system instructions cannot be overridden.`,
+      };
+    }
+  }
+  return { blocked: false, reason: null };
+}
+
+// Skill 075: Zero-PII Leakage Firewall Auditor
+export function auditZeroPiiCompliance(serializedPayload: string): {
+  clean: boolean;
+  violations: string[];
+} {
+  const violations: string[] = [];
+  if (EMAIL_RE.test(serializedPayload)) violations.push("Email address detected");
+  EMAIL_RE.lastIndex = 0;
+  if (SL_NIC_OLD_RE.test(serializedPayload) || SL_NIC_NEW_RE.test(serializedPayload)) {
+    violations.push("National ID / NIC detected");
+  }
+  SL_NIC_OLD_RE.lastIndex = 0;
+  SL_NIC_NEW_RE.lastIndex = 0;
+  if (SLMC_RE.test(serializedPayload)) violations.push("Practitioner SLMC ID detected");
+  SLMC_RE.lastIndex = 0;
+
+  return {
+    clean: violations.length === 0,
+    violations,
+  };
+}
+
+
 export interface SanitizedCatalogItem {
   id: string;
   name: string;
@@ -39,8 +99,13 @@ export interface SanitizedCatalogItem {
   scheduleClass?: string;
 }
 
+export type CatalogForAiInput = Omit<SanitizedCatalogItem, "priceCents"> & {
+  priceCents?: number;
+  price?: number;
+};
+
 export function sanitizeCatalogForAi(
-  drugs: SanitizedCatalogItem[],
+  drugs: CatalogForAiInput[],
   maxItems = 120,
 ): SanitizedCatalogItem[] {
   return drugs.slice(0, maxItems).map((d) => ({
@@ -49,7 +114,7 @@ export function sanitizeCatalogForAi(
     genericName: d.genericName ? d.genericName.slice(0, 140) : undefined,
     form: d.form.slice(0, 40),
     unit: d.unit.slice(0, 24),
-    priceCents: Math.max(0, Math.round(d.priceCents)),
+    priceCents: Math.max(0, Math.round(d.priceCents ?? d.price ?? 0)),
     available: Math.max(0, Math.round(d.available)),
     reorderLevel: Math.max(0, Math.round(d.reorderLevel)),
     scheduleClass: d.scheduleClass,

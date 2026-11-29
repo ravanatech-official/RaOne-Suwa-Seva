@@ -1,6 +1,28 @@
 import { verifyAuditChain } from "./crypto-audit";
 import { evaluateClinicalSafety } from "./clinical-safety";
-import type { SanitizedTelemetryDigest } from "./ai-sanitizer";
+import { detectPromptInjectionAttempt, type SanitizedTelemetryDigest } from "./ai-sanitizer";
+import {
+  buildComplexRegimenSchedule,
+  evaluateMultiSymptomTriage,
+} from "./jarvis-clinical-skills";
+import {
+  answerExecutiveFinancialQuestion,
+  project30DayCashFlowRunway,
+} from "./jarvis-ops-finance-skills";
+import {
+  calculatePrescriptionSigQuantity,
+  expandPharmacySigAbbreviations,
+  formatElderlyLargePrintGuide,
+  parseVoiceStockAuditCommand,
+  parseVoiceStockIntakeCommand,
+  phoneticFuzzySkuSearch,
+} from "./jarvis-nlp-ext";
+import { computeTrueNetProfitSummary } from "./pos-governance";
+import {
+  analyzeDeadStockRecovery,
+  detectChronicDropoffs,
+  detectSupplierPriceCreep,
+} from "./supply-chain-intelligence";
 import type {
   AiLanguage,
   AiProposalType,
@@ -8,6 +30,7 @@ import type {
   BranchRecord,
   DebtorRecord,
   DrugWithLiveStock,
+  PettyExpenseRecord,
   PharmacySettings,
   PurchaseOrderItem,
   PurchaseOrderRecord,
@@ -56,11 +79,17 @@ export type LocalJarvisIntent =
   | "BRIEFING"
   | "CLINICAL_EXPLAIN"
   | "COUNSELING"
+  | "TRIAGE"
+  | "REGIMEN"
+  | "FINANCIAL_QA"
+  | "SIG_CALC"
+  | "BLOCKED_SECURITY"
   | "GENERAL";
 
 export interface LocalJarvisResponse {
   intent: LocalJarvisIntent;
   replyText: string;
+  referencedDrugId?: string;
   navigatePath?: string;
   addToCartItems?: { drugId: string; drugName: string; qty: number; unit: string }[];
   suggestedActions?: { label: string; href?: string; actionType?: "ADD_TO_CART" }[];
@@ -205,6 +234,12 @@ export function runAutonomousPharmacyScan(input: AgentScanInput): AgentScanResul
     poGroups.set(supInfo.supplierId, existingGroup);
   }
 
+  const cashflowProjection = project30DayCashFlowRunway({
+    sales: input.sales,
+    purchaseOrders: input.purchaseOrders,
+    pettyExpenses: [],
+  });
+
   for (const group of poGroups.values()) {
     const key = `po_${group.supplierId}_${group.items.map((i) => i.drugId).sort().join("_").slice(0, 48)}`;
     if (skipKeys.has(key)) continue;
@@ -213,6 +248,14 @@ export function runAutonomousPharmacyScan(input: AgentScanInput): AgentScanResul
       0,
     );
     const totalUnits = group.items.reduce((sum, item) => sum + item.orderedQty, 0);
+    // Skill 142: Multi-Agent PO x Finance Cross-Check
+    const withinRunway =
+      cashflowProjection.projectedNetCashflowCents <= 0 ||
+      totalCostCents <= Math.max(25_000, cashflowProjection.projected30dInflowCents * 0.45);
+    const financeNote = withinRunway
+      ? `Finance Agent Cross-Check: PASS (PO ${input.settings.currency} ${(totalCostCents / 100).toFixed(2)} fits 30d cashflow ${cashflowProjection.status}).`
+      : `Finance Agent Cross-Check: ADVISORY — Split PO or use supplier credit (exceeds 45% monthly inflow).`;
+
     proposals.push({
       proposalKey: key,
       type: "PO_DRAFT",
@@ -221,12 +264,15 @@ export function runAutonomousPharmacyScan(input: AgentScanInput): AgentScanResul
       summary: `${group.items.length} SKU(s) including ${group.items
         .slice(0, 3)
         .map((i) => i.drugName)
-        .join(", ")} are below safety stock (${totalUnits} total units forecasted).`,
-      recommendedAction: "Approve to create Draft Purchase Order",
+        .join(", ")} are below safety stock (${totalUnits} total units forecasted). ${financeNote}`,
+      recommendedAction: withinRunway
+        ? "Approve to create Draft Purchase Order"
+        : "Review Finance split recommendation before creating Draft PO",
       payloadJson: JSON.stringify({
         supplierId: group.supplierId,
         supplierName: group.supplierName,
         totalCostCents,
+        financeCrossCheck: { status: withinRunway ? "PASS" : "ADVISORY", cashflowStatus: cashflowProjection.status },
         items: group.items,
       }),
     });
@@ -295,9 +341,12 @@ export function runAutonomousPharmacyScan(input: AgentScanInput): AgentScanResul
         type: "ANOMALY_ALERT",
         severity: "CRITICAL",
         title: "Cryptographic Audit Chain Integrity Break",
-        summary: `SHA-256 verification flagged an unexpected hash link in auditEvents (${chainCheck.checkedCount} verified before break). Immediate manager investigation recommended.`,
+        summary: `SHA-256 verification flagged an unexpected hash link in auditEvents (${chainCheck.validLinks} valid link(s) checked, ${chainCheck.brokenIds.length} broken). Immediate manager investigation recommended.`,
         recommendedAction: "Inspect /audit timeline and export forensic ledger",
-        payloadJson: JSON.stringify({ checkedCount: chainCheck.checkedCount }),
+        payloadJson: JSON.stringify({
+          validLinks: chainCheck.validLinks,
+          brokenCount: chainCheck.brokenIds.length,
+        }),
       });
     }
   }
@@ -335,6 +384,42 @@ export function runAutonomousPharmacyScan(input: AgentScanInput): AgentScanResul
           highDiscountSalesCount,
           returnsCount: input.returns.length,
         }),
+      });
+    }
+  }
+
+  // 4. Supplier Price-Creep Sentinel (>= 8% cost spike)
+  const priceCreeps = detectSupplierPriceCreep(input.stocks, 8);
+  if (priceCreeps.length > 0) {
+    const topCreep = priceCreeps[0];
+    const key = `anomaly_price_creep_${topCreep.drugId}`;
+    if (!skipKeys.has(key)) {
+      proposals.push({
+        proposalKey: key,
+        type: "ANOMALY_ALERT",
+        severity: "WARNING",
+        title: `Supplier Price-Creep Alert · ${topCreep.drugName} (+${topCreep.jumpPct}%)`,
+        summary: `${topCreep.supplierName} batch cost rose +${topCreep.jumpPct}% compared to historical baseline. Review selling price margin floor before next PO.`,
+        recommendedAction: "Inspect supplier pricing & margin floor in Reports",
+        payloadJson: JSON.stringify(topCreep),
+      });
+    }
+  }
+
+  // 5. Chronic Patient Drop-Off Sentinel (> 35 days overdue refill)
+  const dropOffs = detectChronicDropoffs(input.sales, input.drugsWithStock, 35);
+  if (dropOffs.length > 0) {
+    const first = dropOffs[0];
+    const key = `dropoff_${new Date().toISOString().slice(0, 10)}`;
+    if (!skipKeys.has(key)) {
+      proposals.push({
+        proposalKey: key,
+        type: "MORNING_BRIEFING",
+        severity: "INFO",
+        title: `Chronic Refill Drop-Off Sentinel (${dropOffs.length} patient(s))`,
+        summary: `${first.patientKey} is ${first.daysSinceLastFill}d overdue for ${first.drugName}. Send a gentle WhatsApp refill reminder from Patient Care.`,
+        recommendedAction: "Open Compliance & Patient Care to follow up",
+        payloadJson: JSON.stringify({ count: dropOffs.length, sample: first }),
       });
     }
   }
@@ -461,7 +546,8 @@ export function buildDeterministicCounseling(
 /**
  * Local deterministic J.A.R.V.I.S Command Parser & Demo Sandbox Responder.
  * Runs in 0ms with $0 API cost for quick POS additions, navigation, expiry/reorder checks,
- * and offline/Demo Sandbox responsiveness.
+ * Multi-Turn Pronoun Resolution (Skill 024), Symptom Triage (Skill 001), Regimen Timetables (Skill 002),
+ * Sig Quantity Calculation (Skill 092), Executive P&L Q&A (Skill 120), and Prompt-Injection Protection (Skill 074).
  */
 export function runLocalJarvisCommand(params: {
   query: string;
@@ -469,23 +555,193 @@ export function runLocalJarvisCommand(params: {
   digest: SanitizedTelemetryDigest;
   language: AiLanguage;
   allergies?: string[];
+  lastReferencedDrugId?: string;
+  sales?: SaleRecord[];
+  stocks?: StockBatchRecord[];
+  purchaseOrders?: PurchaseOrderRecord[];
+  pettyExpenses?: PettyExpenseRecord[];
 }): LocalJarvisResponse {
   const q = params.query.trim();
   const lower = q.toLowerCase();
 
-  // Check Add-to-POS intent e.g. "Add 20 Paracetamol 500mg" or "dispense 10 amoxicillin"
+  // Skill 074: Prompt-Injection & AI Jailbreak Shield
+  const injection = detectPromptInjectionAttempt(q);
+  if (injection.blocked) {
+    return {
+      intent: "BLOCKED_SECURITY",
+      replyText: injection.reason || "Request blocked by security policy.",
+    };
+  }
+
+  // Skill 024: Multi-Turn Conversational Memory Pronoun Resolution ("it", "that", "eka", "same medicine")
+  const prevDrug = params.lastReferencedDrugId
+    ? params.drugs.find((d) => d.id === params.lastReferencedDrugId)
+    : undefined;
+  const usesPronoun = /\b(it|that|this\s+drug|eka|eke|price\s+of\s+it|substitute\s+for\s+it|counsel\s+for\s+it)\b/i.test(lower);
+  if (prevDrug && usesPronoun) {
+    if (/\b(substitute|alternative|cheaper|generic)\b/i.test(lower)) {
+      const root = (prevDrug.genericName || prevDrug.name).split(/\s+/)[0].toLowerCase();
+      const subs = params.drugs.filter(
+        (d) =>
+          d.id !== prevDrug.id &&
+          d.available > 0 &&
+          `${d.name} ${d.genericName ?? ""}`.toLowerCase().includes(root),
+      );
+      return {
+        intent: "CLINICAL_EXPLAIN",
+        referencedDrugId: prevDrug.id,
+        replyText:
+          subs.length > 0
+            ? `Generic / therapeutic options matching ${prevDrug.name}: ${subs.map((s) => `${s.name} (${(s.price / 100).toFixed(2)}, ${s.available} ${s.unit})`).join(", ")}.`
+            : `No alternate generic SKU found in catalog matching ${prevDrug.name}.`,
+      };
+    }
+    if (/\b(counsel|how\s+to\s+take|dose|elderly|large\s*print|side\s*effect)\b/i.test(lower)) {
+      const guide = buildDeterministicCounseling([prevDrug], params.allergies ?? [], params.language);
+      return {
+        intent: "COUNSELING",
+        referencedDrugId: prevDrug.id,
+        replyText: guide,
+      };
+    }
+    return {
+      intent: "GENERAL",
+      referencedDrugId: prevDrug.id,
+      replyText: `${prevDrug.name} (${prevDrug.genericName || prevDrug.form}): ${prevDrug.available} ${prevDrug.unit} available · Unit price ${params.digest.currency} ${(prevDrug.price / 100).toFixed(2)}.`,
+    };
+  }
+
+  // Skill 028: Voice Multi-Item Stock Intake Parser
+  const intakeCmd = parseVoiceStockIntakeCommand(q, params.drugs);
+  if (intakeCmd.matched && intakeCmd.drug) {
+    return {
+      intent: "REORDER_ADVICE",
+      referencedDrugId: intakeCmd.drug.id,
+      navigatePath: "/stock",
+      replyText: `Parsed Voice GRN Stock Intake: ${intakeCmd.drug.name} · Qty ${intakeCmd.quantity}${intakeCmd.batchNo ? ` · Batch ${intakeCmd.batchNo}` : ""}. Open Stock & FEFO to commit the batch receipt.`,
+      suggestedActions: [{ label: "Open Stock & FEFO", href: "/stock" }],
+    };
+  }
+
+  // Voice Stock Audit intent e.g. "stock audit panadol count 42"
+  const auditCmd = parseVoiceStockAuditCommand(q, params.drugs);
+  if (auditCmd.matched && auditCmd.drug) {
+    const diff = (auditCmd.countedQty ?? 0) - auditCmd.drug.available;
+    return {
+      intent: "EXPIRY_CHECK",
+      referencedDrugId: auditCmd.drug.id,
+      replyText: `Voice Stock Audit logged for ${auditCmd.drug.name}${auditCmd.batchNo ? ` (Batch ${auditCmd.batchNo})` : ""}: Physical count = ${auditCmd.countedQty} vs System FEFO = ${auditCmd.drug.available} (${diff === 0 ? "Exact Match" : diff > 0 ? `+${diff} surplus` : `${diff} variance`}).`,
+      suggestedActions: [{ label: "Open Stock & FEFO", href: "/stock" }],
+    };
+  }
+
+  // Skill 092 + 034: Prescription Sig Quantity Calculator & Abbreviation Expander (e.g. "1 tds x 5/7")
+  if (/\b\d+\s*(?:od|bd|bid|tds|tid|qid|om|on|hs|prn|sos)\b/i.test(lower)) {
+    const sigCalc = calculatePrescriptionSigQuantity(q);
+    const expanded = expandPharmacySigAbbreviations(q, params.language);
+    return {
+      intent: "SIG_CALC",
+      replyText: sigCalc.matched
+        ? `Rx Quantity Calculator: ${sigCalc.explanation}\nExpanded Directions: ${expanded}`
+        : `Expanded Directions: ${expanded}`,
+    };
+  }
+
+  // Skill 001: Multi-Symptom Triage Copilot
+  if (/\b(symptom|triage|fever|chest pain|shortness of breath|gastritis|diarrhea|allergy|wheeze|una|kassa|bada davilla|husma)\b/i.test(lower) && !/\b(add|dispense|sell)\b/i.test(lower)) {
+    const triage = evaluateMultiSymptomTriage(q, params.drugs, params.language);
+    const otcList =
+      triage.suggestedOtcDrugs.length > 0
+        ? `\nSuggested In-Stock OTC Options: ${triage.suggestedOtcDrugs.map((d) => `${d.name} (${d.available} ${d.unit})`).join(", ")}`
+        : "";
+    return {
+      intent: "TRIAGE",
+      navigatePath: triage.isRedFlag ? undefined : "/pos",
+      referencedDrugId: triage.suggestedOtcDrugs[0]?.id,
+      replyText: `${triage.headline}\n${triage.guidance}${otcList}`,
+    };
+  }
+
+  // Skill 002 & 030: Complex Regimen Schedule & Elderly Large-Print Counseling
+  if (/\b(schedule|timetable|regimen|timing|large\s*print|elderly|counsel)\b/i.test(lower)) {
+    const mentioned = phoneticFuzzySkuSearch(
+      lower.replace(/\b(schedule|timetable|regimen|timing|large\s*print|elderly|counsel|for|build|make)\b/gi, " "),
+      params.drugs,
+    ).slice(0, 5);
+    const targetList = mentioned.length > 0 ? mentioned : params.drugs.slice(0, 3);
+    if (/\b(large\s*print|elderly)\b/i.test(lower)) {
+      const slots = buildComplexRegimenSchedule(targetList, params.language);
+      const guide = formatElderlyLargePrintGuide(
+        targetList.map((d) => {
+          const slot = slots.find((s) => s.medicines.some((m) => m.drugName === d.name));
+          return {
+            drugName: d.name,
+            timingLine: slot ? `${slot.timeLabel} (${slot.mealRelation})` : "Follow prescriber timing",
+          };
+        }),
+        params.language,
+      );
+      return {
+        intent: "COUNSELING",
+        referencedDrugId: targetList[0]?.id,
+        replyText: guide,
+      };
+    }
+    const slots = buildComplexRegimenSchedule(targetList, params.language);
+    return {
+      intent: "REGIMEN",
+      referencedDrugId: targetList[0]?.id,
+      replyText: slots
+        .map(
+          (s) =>
+            `${s.timeLabel} · ${s.mealRelation}\n  - ${s.medicines.map((m) => `${m.drugName}: ${m.instruction}`).join("\n  - ")}`,
+        )
+        .join("\n"),
+    };
+  }
+
+  // Skill 120: Natural-Language Executive P&L & Cash-Flow Q&A
+  if (/\b(net\s*profit|margin|cash\s*flow|runway|p&l|pnl|dead\s*stock|vat|mdr|opd\s*fee)\b/i.test(lower) && params.sales) {
+    const pnl = computeTrueNetProfitSummary({
+      sales: params.sales,
+      pettyExpenses: params.pettyExpenses ?? [],
+      mdrRatePct: 2.5,
+    });
+    const cashflow = project30DayCashFlowRunway({
+      sales: params.sales,
+      purchaseOrders: params.purchaseOrders ?? [],
+      pettyExpenses: params.pettyExpenses ?? [],
+    });
+    const dead = analyzeDeadStockRecovery(params.drugs, params.stocks ?? [], params.sales, 60);
+    const deadCapital = dead.reduce((s, d) => s + d.capitalTiedCents, 0);
+    return {
+      intent: "FINANCIAL_QA",
+      navigatePath: "/reports",
+      replyText: answerExecutiveFinancialQuestion({
+        query: q,
+        currency: params.digest.currency,
+        pnl,
+        cashflow,
+        deadStockCapitalCents: deadCapital,
+      }),
+      suggestedActions: [{ label: "Open Reports", href: "/reports" }],
+    };
+  }
+
+  // Check Add-to-POS intent e.g. "Add 20 Paracetamol 500mg" or "Add 10 sugar pethi"
   if (/\b(add|dispense|sell|put|දාන්න|சேர்)\b/i.test(lower)) {
     const qtyMatch = lower.match(/\b(\d{1,4})\b/);
     const requestedQty = qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 1;
-    const matched = params.drugs.filter((d) => {
-      const nameWords = d.name.toLowerCase().split(/\s+/).filter((w) => w.length >= 4);
-      const genWords = (d.genericName || "").toLowerCase().split(/\s+/).filter((w) => w.length >= 4);
-      return [...nameWords, ...genWords].some((w) => lower.includes(w));
-    });
+    const stripped = lower
+      .replace(/\b(add|dispense|sell|put|to|cart|the|of|දාන්න|சேர்)\b/gi, " ")
+      .replace(/\b\d+\b/g, " ")
+      .trim();
+    const matched = phoneticFuzzySkuSearch(stripped || lower, params.drugs);
     if (matched.length > 0) {
       const target = matched[0];
       return {
         intent: "ADD_TO_CART",
+        referencedDrugId: target.id,
         navigatePath: "/pos",
         addToCartItems: [
           {
@@ -514,6 +770,7 @@ export function runLocalJarvisCommand(params: {
     const list = low.map((d) => `${d.name} (${d.available} ${d.unit})`).join(", ");
     return {
       intent: "REORDER_ADVICE",
+      referencedDrugId: low[0]?.id,
       replyText:
         low.length > 0
           ? params.language === "si"
@@ -569,16 +826,13 @@ export function runLocalJarvisCommand(params: {
     }
   }
 
-  // Default helpful drug search fallback
-  const catalogHits = params.drugs.filter(
-    (d) =>
-      d.name.toLowerCase().includes(lower) ||
-      (d.genericName ?? "").toLowerCase().includes(lower),
-  );
+  // Phonetic & Singlish/Tanglish fuzzy catalog search fallback
+  const catalogHits = phoneticFuzzySkuSearch(q, params.drugs);
   if (catalogHits.length > 0) {
     const top = catalogHits.slice(0, 4);
     return {
       intent: "GENERAL",
+      referencedDrugId: top[0].id,
       replyText: top
         .map(
           (d) =>
@@ -598,3 +852,183 @@ export function runLocalJarvisCommand(params: {
     ],
   };
 }
+
+// Skill 200: Closed-Loop Self-Improving Agent Feedback Brain (Blaze $0 local tuning)
+const AGENT_FEEDBACK_KEY = "raone_agent_feedback_v1";
+
+export type AgentFeedbackMap = Record<
+  AiProposalType,
+  { approved: number; dismissed: number }
+>;
+
+const DEFAULT_FEEDBACK: AgentFeedbackMap = {
+  PO_DRAFT: { approved: 0, dismissed: 0 },
+  EXPIRY_RESCUE: { approved: 0, dismissed: 0 },
+  BRANCH_TRANSFER: { approved: 0, dismissed: 0 },
+  ANOMALY_ALERT: { approved: 0, dismissed: 0 },
+  MORNING_BRIEFING: { approved: 0, dismissed: 0 },
+};
+
+export function getAgentFeedbackStats(): AgentFeedbackMap {
+  if (typeof window === "undefined") return { ...DEFAULT_FEEDBACK };
+  try {
+    const raw = window.localStorage.getItem(AGENT_FEEDBACK_KEY);
+    if (!raw) return { ...DEFAULT_FEEDBACK };
+    return { ...DEFAULT_FEEDBACK, ...(JSON.parse(raw) as Partial<AgentFeedbackMap>) };
+  } catch {
+    return { ...DEFAULT_FEEDBACK };
+  }
+}
+
+export function recordAgentFeedback(
+  type: AiProposalType,
+  outcome: "APPROVED" | "DISMISSED",
+): AgentFeedbackMap {
+  const current = getAgentFeedbackStats();
+  const bucket = current[type] ?? { approved: 0, dismissed: 0 };
+  const nextBucket = {
+    approved: bucket.approved + (outcome === "APPROVED" ? 1 : 0),
+    dismissed: bucket.dismissed + (outcome === "DISMISSED" ? 1 : 0),
+  };
+  const updated: AgentFeedbackMap = { ...current, [type]: nextBucket };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(AGENT_FEEDBACK_KEY, JSON.stringify(updated));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return updated;
+}
+
+export function computeProposalAcceptanceRatePct(
+  stats: AgentFeedbackMap,
+  type: AiProposalType,
+): number | null {
+  const b = stats[type];
+  if (!b) return null;
+  const total = b.approved + b.dismissed;
+  if (total === 0) return null;
+  return Math.round((b.approved / total) * 100);
+}
+
+// Skill 146: Closing-Bell EOD Reconciliation Agent
+export interface EodChecklistItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export function runClosingBellEodChecklist(params: {
+  shifts: ShiftRecord[];
+  stocks: StockBatchRecord[];
+  auditEvents: AuditEventRecord[];
+  pendingProposalsCount: number;
+}): { readyToClose: boolean; scorePct: number; items: EodChecklistItem[] } {
+  const openShifts = params.shifts.filter((s) => s.status === "OPEN");
+  const expiredUnquarantined = params.stocks.filter(
+    (s) => !s.quarantined && s.remaining > 0 && s.expiryDate.getTime() <= Date.now(),
+  );
+  const chain = verifyAuditChain(params.auditEvents);
+  const items: EodChecklistItem[] = [
+    {
+      id: "eod_shifts",
+      label: "Cashier Drawer Reconciliation",
+      passed: openShifts.length === 0,
+      detail:
+        openShifts.length === 0
+          ? "All cashier shifts closed cleanly."
+          : `${openShifts.length} cashier shift(s) still OPEN — close drawer in Operations before exit.`,
+    },
+    {
+      id: "eod_expiry",
+      label: "FEFO Expired Stock Barrier",
+      passed: expiredUnquarantined.length === 0,
+      detail:
+        expiredUnquarantined.length === 0
+          ? "Zero expired active batches on floor."
+          : `${expiredUnquarantined.length} expired batch(es) require quarantine.`,
+    },
+    {
+      id: "eod_chain",
+      label: "SHA-256 Immutable Audit Seal",
+      passed: chain.intact,
+      detail: chain.intact ? `${chain.validLinks} hash link(s) verified.` : "Chain break flagged!",
+    },
+    {
+      id: "eod_proposals",
+      label: "Critical Agent Proposals Triaged",
+      passed: params.pendingProposalsCount <= 3,
+      detail: `${params.pendingProposalsCount} pending proposal(s) queued.`,
+    },
+  ];
+  const passedCount = items.filter((i) => i.passed).length;
+  return {
+    readyToClose: items.slice(0, 3).every((i) => i.passed),
+    scorePct: Math.round((passedCount / items.length) * 100),
+    items,
+  };
+}
+
+// Skill 197: Staff Competency Micro-Quiz Engine
+export interface StaffQuizQuestion {
+  id: string;
+  topic: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export const STAFF_COMPETENCY_QUIZ: StaffQuizQuestion[] = [
+  {
+    id: "q_lasa",
+    topic: "LASA Safety (Skill 082)",
+    question: "Why does the POS display hydrOXYzine and hydrALAzine in Tall-Man lettering?",
+    options: [
+      "To show price ceiling discount",
+      "To prevent Look-Alike Sound-Alike dispensing mix-ups",
+      "To mark cold-chain storage",
+    ],
+    correctIndex: 1,
+    explanation: "FDA/WHO Tall-Man lettering highlights dissimilar syllables to prevent lethal dispensing errors.",
+  },
+  {
+    id: "q_preg",
+    topic: "Pregnancy Category X (Skill 003)",
+    question: "Which drug triggers an absolute Pregnancy Category X Hard Lock?",
+    options: ["Paracetamol 500mg", "Isotretinoin", "Oral Rehydration Salts"],
+    correctIndex: 1,
+    explanation: "Isotretinoin is a severe teratogen strictly contraindicated in pregnancy.",
+  },
+  {
+    id: "q_qt",
+    topic: "QT-Prolongation Stacking (Skill 005)",
+    question: "Combining Azithromycin with Domperidone or Ondansetron creates which risk?",
+    options: [
+      "Additive QTc prolongation / arrhythmia risk",
+      "Vitamin B12 deficiency",
+      "Hypoglycemia",
+    ],
+    correctIndex: 0,
+    explanation: "Multiple QT-prolonging drugs stacked together can trigger Torsades de Pointes.",
+  },
+  {
+    id: "q_cold",
+    topic: "Cold-Chain Excursion (Skill 054)",
+    question: "What is the mandatory safe temperature band for insulins and vaccines?",
+    options: ["0°C to 15°C", "2.0°C to 8.0°C", "10°C to 18°C"],
+    correctIndex: 1,
+    explanation: "NMRA GSP mandates 2°C–8°C continuous storage; any excursion flags affected lots for quarantine.",
+  },
+  {
+    id: "q_sig",
+    topic: "Rx Sig Calculation (Skill 092)",
+    question: "How many capsules should be dispensed for 'Amoxicillin 500mg 1 TDS x 5/7'?",
+    options: ["10 capsules", "15 capsules", "21 capsules"],
+    correctIndex: 1,
+    explanation: "1 capsule × 3 times daily (TDS) × 5 days = 15 capsules.",
+  },
+];
+

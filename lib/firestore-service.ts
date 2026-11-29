@@ -37,6 +37,7 @@ import {
   BOOTSTRAP_OWNERS,
   BranchRecord,
   DEFAULT_SETTINGS,
+  DeliveryStatus,
   DrugRecord,
   DrugWithLiveStock,
   FIELD_LIMITS,
@@ -54,6 +55,7 @@ import {
   UserProfile,
   UserRole,
 } from "./pharmacy-types";
+import { anonymizePatientPiiSummary } from "./security-forensics";
 import type { GeneratedProposalDraft } from "./agent-engine";
 
 export const DEFAULT_MAIN_BRANCH_ID = "branch_main";
@@ -128,6 +130,15 @@ const SETTINGS_AUDIT_FIELDS = [
   "requireStepUpForSensitive",
   "webhookUrl",
   "loyaltyEarnRate",
+  "minMarginFloorPct",
+  "safeDropThresholdCents",
+  "enableAutoBlurPrivacy",
+  "dailyReadBudgetLimit",
+  "vatRatePct",
+  "mdrRatePct",
+  "canaryFlags",
+  "whitelistedTerminals",
+  "closedThroughMonth",
 ] as const;
 
 const CRITICAL_WEBHOOK_ACTIONS = new Set([
@@ -694,6 +705,12 @@ export interface PosSaleInput {
   insuranceProvider?: string;
   insurancePolicyNo?: string;
   insuranceClaimCents?: number;
+  idempotencyKey?: string;
+  splitTendersJson?: string;
+  opdFeeCents?: number;
+  vatCents?: number;
+  mdrFeeCents?: number;
+  hmacSignature?: string;
   controlledCompliance?: ControlledComplianceInput;
   recordShortfallAsDebtor?: {
     name: string;
@@ -744,7 +761,9 @@ export async function completePosSale(
     const batchDiffNotes: FieldChange[] = [];
     const controlledItems: { drug: DrugRecord; qty: number }[] = [];
     let total = 0;
+    let cogsCents = 0;
     let earnedPoints = 0;
+    const opdFee = Math.max(0, Math.round(input.opdFeeCents ?? 0));
 
     await runTransaction(db, async (tx) => {
       const now = Date.now();
@@ -778,7 +797,13 @@ export async function completePosSale(
         if (drug.price <= 0) throw new Error(`${drug.name} has no selling price set.`);
 
         const stockIds = candidateRefsByDrug.get(drugId) ?? [];
-        const liveBatches: { id: string; remaining: number; expiryDate: Date }[] = [];
+        const liveBatches: {
+          id: string;
+          remaining: number;
+          expiryDate: Date;
+          buyingPrice: number;
+          mrpCents?: number;
+        }[] = [];
         for (const sid of stockIds) {
           const sSnap = await tx.get(doc(db, "stocks", sid));
           if (!sSnap.exists()) continue;
@@ -789,7 +814,13 @@ export async function completePosSale(
           }
           const exp = s.expiryDate instanceof Timestamp ? s.expiryDate.toDate() : new Date(0);
           if (!s.quarantined && s.remaining > 0 && exp.getTime() > now) {
-            liveBatches.push({ id: sid, remaining: s.remaining, expiryDate: exp });
+            liveBatches.push({
+              id: sid,
+              remaining: s.remaining,
+              expiryDate: exp,
+              buyingPrice: typeof s.buyingPrice === "number" ? s.buyingPrice : 0,
+              mrpCents: typeof s.mrpCents === "number" ? s.mrpCents : undefined,
+            });
           }
         }
 
@@ -798,6 +829,7 @@ export async function completePosSale(
         for (const alloc of allocations) {
           const b = liveBatches.find((x) => x.id === alloc.id)!;
           batchAllocations.push({ stockId: alloc.id, newRemaining: b.remaining - alloc.take });
+          cogsCents += b.buyingPrice * alloc.take;
           batchDiffNotes.push({
             field: `${drug.name} stock`,
             before: String(b.remaining),
@@ -813,16 +845,22 @@ export async function completePosSale(
           controlledItems.push({ drug, qty });
         }
 
-        total += drug.price * qty;
+        const unitSelling =
+          liveBatches[0]?.mrpCents && liveBatches[0].mrpCents > 0
+            ? liveBatches[0].mrpCents
+            : drug.price;
+        total += unitSelling * qty;
         receiptItems.push({
           id: newId("si"),
           drugId: drug.id,
           drugName: drug.name,
           quantity: qty,
-          price: drug.price,
+          price: unitSelling,
           unit: drug.unit,
         });
       }
+
+      total += opdFee;
 
       if (input.discountCents > total) {
         throw new Error("Discount cannot exceed the sale total.");
@@ -868,6 +906,17 @@ export async function completePosSale(
         ...(typeof input.insuranceClaimCents === "number" && input.insuranceClaimCents > 0
           ? { insuranceClaimCents: Math.round(input.insuranceClaimCents) }
           : {}),
+        ...(input.idempotencyKey ? { idempotencyKey: clamp(input.idempotencyKey, 128) } : {}),
+        ...(input.splitTendersJson ? { splitTendersJson: clamp(input.splitTendersJson, 600) } : {}),
+        ...(opdFee > 0 ? { opdFeeCents: opdFee } : {}),
+        ...(typeof input.vatCents === "number" && input.vatCents > 0
+          ? { vatCents: Math.round(input.vatCents) }
+          : {}),
+        cogsCents,
+        ...(typeof input.mdrFeeCents === "number" && input.mdrFeeCents > 0
+          ? { mdrFeeCents: Math.round(input.mdrFeeCents) }
+          : {}),
+        ...(input.hmacSignature ? { hmacSignature: clamp(input.hmacSignature, 128) } : {}),
         itemCount: receiptItems.length,
         soldBy: actor.uid,
         soldByName: clamp(actor.name || "Staff", 120),
@@ -991,6 +1040,13 @@ export async function completePosSale(
       insuranceProvider: input.insuranceProvider?.trim() || undefined,
       insurancePolicyNo: input.insurancePolicyNo?.trim() || undefined,
       insuranceClaimCents: input.insuranceClaimCents || undefined,
+      idempotencyKey: input.idempotencyKey,
+      splitTendersJson: input.splitTendersJson,
+      opdFeeCents: opdFee > 0 ? opdFee : undefined,
+      vatCents: input.vatCents,
+      cogsCents,
+      mdrFeeCents: input.mdrFeeCents,
+      hmacSignature: input.hmacSignature,
       itemCount: receiptItems.length,
       soldBy: actor.uid,
       soldByName: actor.name,
@@ -1909,6 +1965,26 @@ export async function savePharmacySettings(
         0,
         Math.min(100, Math.round(settings.loyaltyEarnRate ?? DEFAULT_SETTINGS.loyaltyEarnRate!)),
       ),
+      minMarginFloorPct: Math.max(
+        0,
+        Math.min(100, Number(settings.minMarginFloorPct ?? DEFAULT_SETTINGS.minMarginFloorPct!)),
+      ),
+      safeDropThresholdCents: Math.max(
+        0,
+        Math.round(settings.safeDropThresholdCents ?? DEFAULT_SETTINGS.safeDropThresholdCents!),
+      ),
+      enableAutoBlurPrivacy: Boolean(
+        settings.enableAutoBlurPrivacy ?? DEFAULT_SETTINGS.enableAutoBlurPrivacy,
+      ),
+      dailyReadBudgetLimit: Math.max(
+        1000,
+        Math.round(settings.dailyReadBudgetLimit ?? DEFAULT_SETTINGS.dailyReadBudgetLimit!),
+      ),
+      vatRatePct: Math.max(0, Math.min(100, Number(settings.vatRatePct ?? 0))),
+      mdrRatePct: Math.max(0, Math.min(50, Number(settings.mdrRatePct ?? 2.5))),
+      canaryFlags: clamp(settings.canaryFlags ?? DEFAULT_SETTINGS.canaryFlags, 300),
+      whitelistedTerminals: clamp(settings.whitelistedTerminals ?? "", 300),
+      closedThroughMonth: clamp(settings.closedThroughMonth ?? "", 16),
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
     };
@@ -2306,6 +2382,277 @@ export async function reviewAiProposal(
           { field: "type", before: "—", after: proposal.type },
         ],
       },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Super-Graded Operational Extensions (Cold-Chain, Expenses, Wastage, Families, Deliveries, Drawer, Erasure) ---
+export async function logColdChainReading(
+  actor: { uid: string; name: string },
+  input: {
+    unitName: string;
+    tempCelsius: number;
+    excursionBatchIds: string[];
+    notes?: string;
+  },
+): Promise<void> {
+  const id = newId("cc");
+  const path = `coldChainLogs/${id}`;
+  const inRange = input.tempCelsius >= 2 && input.tempCelsius <= 8;
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, "coldChainLogs", id), {
+      unitName: clamp(input.unitName, 80),
+      tempCelsius: Number(input.tempCelsius.toFixed(1)),
+      inRange,
+      excursionBatchesFlagged: input.excursionBatchIds.length,
+      ...(input.notes?.trim() ? { notes: clamp(input.notes, FIELD_LIMITS.notesMax) } : {}),
+      recordedBy: actor.uid,
+      recordedByName: clamp(actor.name || "Staff", 120),
+      createdAt: serverTimestamp(),
+    });
+    if (!inRange) {
+      for (const stockId of input.excursionBatchIds) {
+        batch.update(doc(db, "stocks", stockId), {
+          quarantined: true,
+          lastTempC: Number(input.tempCelsius.toFixed(1)),
+          lastTempAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+    await appendAuditEvent(
+      actor,
+      inRange ? "COLD_CHAIN_LOG" : "COLD_CHAIN_EXCURSION",
+      `${input.unitName} logged at ${input.tempCelsius.toFixed(1)}°C (${inRange ? "2-8°C OK" : `EXCURSION: quarantined ${input.excursionBatchIds.length} batch(es)`})`,
+      { entity: "ColdChain", target: input.unitName },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function recordPettyExpense(
+  actor: { uid: string; name: string },
+  input: {
+    category: string;
+    description: string;
+    amountCents: number;
+    voucherRef?: string;
+    branchId?: string;
+  },
+): Promise<void> {
+  const id = newId("exp");
+  const path = `pettyExpenses/${id}`;
+  try {
+    await setDoc(doc(db, "pettyExpenses", id), {
+      category: clamp(input.category, 64),
+      description: clamp(input.description, 300),
+      amountCents: Math.max(1, Math.round(input.amountCents)),
+      ...(input.voucherRef?.trim() ? { voucherRef: clamp(input.voucherRef, 64) } : {}),
+      ...(input.branchId && input.branchId !== "ALL" ? { branchId: clamp(input.branchId, 128) } : {}),
+      recordedBy: actor.uid,
+      recordedByName: clamp(actor.name || "Staff", 120),
+      createdAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "PETTY_EXPENSE",
+      `Recorded ${input.category} expense of ${fmtCents(input.amountCents)}: ${input.description}`,
+      { entity: "PettyExpense", target: input.category },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function recordNarcoticWastage(
+  actor: { uid: string; name: string },
+  input: {
+    drugId: string;
+    drugName: string;
+    batchNo?: string;
+    quantity: number;
+    reason: string;
+    witnessName: string;
+    witnessRegNo: string;
+  },
+): Promise<void> {
+  const id = newId("nw");
+  const path = `narcoticWastage/${id}`;
+  try {
+    await setDoc(doc(db, "narcoticWastage", id), {
+      drugId: clamp(input.drugId, FIELD_LIMITS.idMax),
+      drugName: clamp(input.drugName, FIELD_LIMITS.drugNameMax),
+      ...(input.batchNo?.trim() ? { batchNo: clamp(input.batchNo, FIELD_LIMITS.batchNoMax) } : {}),
+      quantity: Math.max(1, Math.round(input.quantity)),
+      reason: clamp(input.reason, 300),
+      witnessName: clamp(input.witnessName, 120),
+      witnessRegNo: clamp(input.witnessRegNo, 64),
+      recordedBy: actor.uid,
+      recordedByName: clamp(actor.name || "Staff", 120),
+      createdAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "NARCOTIC_WASTAGE",
+      `Logged dual-witness wastage of ${input.quantity} ${input.drugName} (Witness: ${input.witnessName})`,
+      { entity: "NarcoticWastage", target: input.drugName },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function savePatientFamily(
+  actor: { uid: string; name: string },
+  input: {
+    id?: string;
+    householdName: string;
+    primaryPhone: string;
+    membersSummary: string;
+    sharedAllergies?: string;
+    chronicConditions?: string;
+    adherenceScore?: number;
+  },
+): Promise<void> {
+  const id = input.id || newId("fam");
+  const path = `patientFamilies/${id}`;
+  try {
+    const payload = {
+      householdName: clamp(input.householdName, 120),
+      primaryPhone: clamp(input.primaryPhone, 40),
+      membersSummary: clamp(input.membersSummary, 400),
+      ...(input.sharedAllergies?.trim() ? { sharedAllergies: clamp(input.sharedAllergies, 300) } : {}),
+      ...(input.chronicConditions?.trim()
+        ? { chronicConditions: clamp(input.chronicConditions, 300) }
+        : {}),
+      ...(typeof input.adherenceScore === "number"
+        ? { adherenceScore: Math.max(0, Math.min(100, Math.round(input.adherenceScore))) }
+        : {}),
+      updatedAt: serverTimestamp(),
+    };
+    if (input.id) {
+      await updateDoc(doc(db, "patientFamilies", id), payload);
+    } else {
+      await setDoc(doc(db, "patientFamilies", id), {
+        ...payload,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await appendAuditEvent(
+      actor,
+      "PATIENT_FAMILY_SAVE",
+      `Saved family clinical graph for ${payload.householdName}`,
+      { entity: "PatientFamily", target: payload.householdName },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createDeliveryDispatch(
+  actor: { uid: string; name: string },
+  input: {
+    saleSerial: string;
+    patientName: string;
+    patientPhone: string;
+    address: string;
+    riderName: string;
+    notes?: string;
+  },
+): Promise<void> {
+  const id = newId("del");
+  const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+  const path = `deliveries/${id}`;
+  try {
+    await setDoc(doc(db, "deliveries", id), {
+      saleSerial: clamp(input.saleSerial, 48),
+      patientName: clamp(input.patientName, 120),
+      patientPhone: clamp(input.patientPhone, 40),
+      address: clamp(input.address, 240),
+      riderName: clamp(input.riderName, 120),
+      otpCode,
+      status: "DISPATCHED" satisfies DeliveryStatus,
+      ...(input.notes?.trim() ? { notes: clamp(input.notes, 300) } : {}),
+      createdBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "DELIVERY_DISPATCH",
+      `Dispatched ${input.saleSerial} via ${input.riderName} (OTP issued)`,
+      { entity: "Delivery", target: input.saleSerial },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateDeliveryDispatchStatus(
+  actor: { uid: string; name: string },
+  deliveryId: string,
+  saleSerial: string,
+  status: DeliveryStatus,
+): Promise<void> {
+  const path = `deliveries/${deliveryId}`;
+  try {
+    await updateDoc(doc(db, "deliveries", deliveryId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "DELIVERY_UPDATE",
+      `Marked delivery ${saleSerial} as ${status}`,
+      { entity: "Delivery", target: saleSerial },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function recordNoSaleDrawerOpen(
+  actor: { uid: string; name: string },
+  openShift: ShiftRecord | undefined,
+  reason: string,
+): Promise<void> {
+  if (openShift) {
+    await updateDoc(doc(db, "shifts", openShift.id), {
+      noSaleOpens: (openShift.noSaleOpens ?? 0) + 1,
+    });
+  }
+  await appendAuditEvent(
+    actor,
+    "NO_SALE_DRAWER",
+    `No-Sale Cash Drawer opened by ${actor.name}: ${reason || "Manual Drawer Check"}`,
+    { entity: "Shift", target: openShift?.id || "POS Counter" },
+  );
+}
+
+export async function anonymizeDebtorPii(
+  actor: { uid: string; name: string },
+  debtorId: string,
+  originalName: string,
+): Promise<void> {
+  const path = `debtors/${debtorId}`;
+  try {
+    const token = anonymizePatientPiiSummary(`${debtorId}:${originalName}`);
+    await updateDoc(doc(db, "debtors", debtorId), {
+      name: token,
+      phone: "ERASED",
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "PII_ERASURE",
+      `Anonymized PII for settled debtor record ${debtorId} per privacy request`,
+      { entity: "Privacy", target: token },
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

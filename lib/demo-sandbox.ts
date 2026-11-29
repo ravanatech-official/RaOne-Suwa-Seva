@@ -13,16 +13,23 @@ import { allocateFEFO } from "./fefo";
 import { DEFAULT_MAIN_BRANCH_ID, type PosSaleInput } from "./firestore-service";
 import { fromCents } from "./money";
 import type { GeneratedProposalDraft } from "./agent-engine";
+import { anonymizePatientPiiSummary } from "./security-forensics";
 import {
   AiProposalRecord,
   AuditEventRecord,
   BranchRecord,
+  ColdChainLogRecord,
   ControlledRegisterRecord,
   DebtorRecord,
   DEFAULT_SETTINGS,
+  DeliveryDispatchRecord,
+  DeliveryStatus,
   DrugRecord,
   FIELD_LIMITS,
   LoyaltyCustomerRecord,
+  NarcoticWastageRecord,
+  PatientFamilyRecord,
+  PettyExpenseRecord,
   PharmacySettings,
   PurchaseOrderRecord,
   PurchaseOrderStatus,
@@ -77,6 +84,11 @@ export interface DemoSandboxState {
   loyaltyCustomers: LoyaltyCustomerRecord[];
   sessions: SessionRecord[];
   aiProposals: AiProposalRecord[];
+  coldChainLogs: ColdChainLogRecord[];
+  pettyExpenses: PettyExpenseRecord[];
+  narcoticWastage: NarcoticWastageRecord[];
+  patientFamilies: PatientFamilyRecord[];
+  deliveries: DeliveryDispatchRecord[];
 }
 
 function clamp(str: string | undefined, max: number): string {
@@ -834,6 +846,63 @@ export function createInitialDemoState(): DemoSandboxState {
         updatedAt: hoursAgo(1),
       },
     ],
+    coldChainLogs: [
+      {
+        id: "demo_cc_01",
+        unitName: "Main Vaccine & Insulin Fridge A",
+        tempCelsius: 4.8,
+        inRange: true,
+        excursionBatchesFlagged: 0,
+        notes: "Morning GSP shift verification",
+        recordedBy: DEMO_ACTOR.uid,
+        recordedByName: DEMO_ACTOR.name,
+        createdAt: hoursAgo(3),
+      },
+    ],
+    pettyExpenses: [
+      {
+        id: "demo_exp_01",
+        category: "Logistics & Cold Pack",
+        description: "Dry ice & thermal courier pouches",
+        amountCents: 1450,
+        voucherRef: "PCV-2026-01",
+        branchId: DEFAULT_MAIN_BRANCH_ID,
+        recordedBy: DEMO_ACTOR.uid,
+        recordedByName: DEMO_ACTOR.name,
+        createdAt: hoursAgo(5),
+      },
+    ],
+    narcoticWastage: [],
+    patientFamilies: [
+      {
+        id: "demo_fam_01",
+        householdName: "Wijesinghe Family",
+        primaryPhone: "+94774128890",
+        membersSummary: "Kasun (44), Anoma (41), Kavindu (8)",
+        sharedAllergies: "Penicillin",
+        chronicConditions: "Type-2 Diabetes, Dyslipidemia",
+        adherenceScore: 94,
+        createdBy: DEMO_ACTOR.uid,
+        createdAt: daysFromNow(-12),
+        updatedAt: hoursAgo(4),
+      },
+    ],
+    deliveries: [
+      {
+        id: "demo_del_01",
+        saleSerial: "DEMO-TX-1042",
+        patientName: "Kasun Wijesinghe",
+        patientPhone: "+94774128890",
+        address: "42 Galle Road, Colombo 03",
+        riderName: "Ruwan Express",
+        otpCode: "482910",
+        status: "DISPATCHED",
+        notes: "Call upon arrival",
+        createdBy: DEMO_ACTOR.uid,
+        createdAt: hoursAgo(1),
+        updatedAt: hoursAgo(1),
+      },
+    ],
   };
 }
 
@@ -1236,6 +1305,8 @@ export function demoCompletePosSale(
   const stockDiffs: FieldChange[] = [];
   const controlledItems: { drug: DrugRecord; qty: number }[] = [];
   let total = 0;
+  let cogsCents = 0;
+  const opdFee = Math.max(0, Math.round(input.opdFeeCents ?? 0));
 
   for (const [drugId, qty] of merged.entries()) {
     const drug = state.drugs.find((d) => d.id === drugId);
@@ -1256,6 +1327,7 @@ export function demoCompletePosSale(
       const beforeRem = target.remaining;
       target.remaining -= alloc.take;
       target.updatedAt = new Date(nowMs);
+      cogsCents += target.buyingPrice * alloc.take;
       stockDiffs.push({
         field: `${drug.name} stock`,
         before: String(beforeRem),
@@ -1271,16 +1343,21 @@ export function demoCompletePosSale(
       controlledItems.push({ drug, qty });
     }
 
-    total += drug.price * qty;
+    const firstLot = liveBatches[0];
+    const unitSelling =
+      firstLot?.mrpCents && firstLot.mrpCents > 0 ? firstLot.mrpCents : drug.price;
+    total += unitSelling * qty;
     receiptItems.push({
       id: demoId("si"),
       drugId: drug.id,
       drugName: drug.name,
       quantity: qty,
-      price: drug.price,
+      price: unitSelling,
       unit: drug.unit,
     });
   }
+
+  total += opdFee;
 
   if (input.discountCents > total) {
     throw new Error("Discount cannot exceed the sale total.");
@@ -1314,6 +1391,13 @@ export function demoCompletePosSale(
     insuranceProvider: input.insuranceProvider?.trim() || undefined,
     insurancePolicyNo: input.insurancePolicyNo?.trim() || undefined,
     insuranceClaimCents: input.insuranceClaimCents || undefined,
+    idempotencyKey: input.idempotencyKey,
+    splitTendersJson: input.splitTendersJson,
+    opdFeeCents: opdFee > 0 ? opdFee : undefined,
+    vatCents: input.vatCents,
+    cogsCents,
+    mdrFeeCents: input.mdrFeeCents,
+    hmacSignature: input.hmacSignature,
     itemCount: receiptItems.length,
     soldBy: DEMO_ACTOR.uid,
     soldByName: DEMO_ACTOR.name,
@@ -2144,6 +2228,26 @@ export function demoSavePharmacySettings(
       0,
       Math.min(100, Math.round(next.loyaltyEarnRate ?? DEFAULT_SETTINGS.loyaltyEarnRate!)),
     ),
+    minMarginFloorPct: Math.max(
+      0,
+      Math.min(100, Number(next.minMarginFloorPct ?? DEFAULT_SETTINGS.minMarginFloorPct!)),
+    ),
+    safeDropThresholdCents: Math.max(
+      0,
+      Math.round(next.safeDropThresholdCents ?? DEFAULT_SETTINGS.safeDropThresholdCents!),
+    ),
+    enableAutoBlurPrivacy: Boolean(
+      next.enableAutoBlurPrivacy ?? DEFAULT_SETTINGS.enableAutoBlurPrivacy,
+    ),
+    dailyReadBudgetLimit: Math.max(
+      1000,
+      Math.round(next.dailyReadBudgetLimit ?? DEFAULT_SETTINGS.dailyReadBudgetLimit!),
+    ),
+    vatRatePct: Math.max(0, Math.min(100, Number(next.vatRatePct ?? 0))),
+    mdrRatePct: Math.max(0, Math.min(50, Number(next.mdrRatePct ?? 2.5))),
+    canaryFlags: clamp(next.canaryFlags ?? DEFAULT_SETTINGS.canaryFlags, 300),
+    whitelistedTerminals: clamp(next.whitelistedTerminals ?? "", 300),
+    closedThroughMonth: clamp(next.closedThroughMonth ?? "", 16),
   };
 
   const changes = computeFieldChanges(
@@ -2423,6 +2527,288 @@ export function demoReviewAiProposal(
             { field: "type", before: "—", after: proposal.type },
           ],
         },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoLogColdChainReading(
+  state: DemoSandboxState,
+  input: {
+    unitName: string;
+    tempCelsius: number;
+    excursionBatchIds: string[];
+    notes?: string;
+  },
+): DemoSandboxState {
+  const now = new Date();
+  const inRange = input.tempCelsius >= 2 && input.tempCelsius <= 8;
+  const exSet = new Set(input.excursionBatchIds);
+  const log: ColdChainLogRecord = {
+    id: demoId("cc"),
+    unitName: clamp(input.unitName, 80),
+    tempCelsius: Number(input.tempCelsius.toFixed(1)),
+    inRange,
+    excursionBatchesFlagged: input.excursionBatchIds.length,
+    notes: input.notes?.trim() || undefined,
+    recordedBy: DEMO_ACTOR.uid,
+    recordedByName: DEMO_ACTOR.name,
+    createdAt: now,
+  };
+
+  return {
+    ...state,
+    stocks: inRange
+      ? state.stocks
+      : state.stocks.map((b) =>
+          exSet.has(b.id)
+            ? { ...b, quarantined: true, lastTempC: log.tempCelsius, lastTempAt: now, updatedAt: now }
+            : b,
+        ),
+    coldChainLogs: [log, ...state.coldChainLogs],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        inRange ? "COLD_CHAIN_LOG" : "COLD_CHAIN_EXCURSION",
+        `${log.unitName} logged at ${log.tempCelsius.toFixed(1)}°C (${inRange ? "2-8°C OK" : `EXCURSION: quarantined ${input.excursionBatchIds.length} batch(es)`})`,
+        { entity: "ColdChain", target: log.unitName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoRecordPettyExpense(
+  state: DemoSandboxState,
+  input: {
+    category: string;
+    description: string;
+    amountCents: number;
+    voucherRef?: string;
+    branchId?: string;
+  },
+): DemoSandboxState {
+  const exp: PettyExpenseRecord = {
+    id: demoId("exp"),
+    category: clamp(input.category, 64),
+    description: clamp(input.description, 300),
+    amountCents: Math.max(1, Math.round(input.amountCents)),
+    voucherRef: input.voucherRef?.trim() || undefined,
+    branchId: input.branchId && input.branchId !== "ALL" ? input.branchId : undefined,
+    recordedBy: DEMO_ACTOR.uid,
+    recordedByName: DEMO_ACTOR.name,
+    createdAt: new Date(),
+  };
+  return {
+    ...state,
+    pettyExpenses: [exp, ...state.pettyExpenses],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "PETTY_EXPENSE",
+        `Recorded ${exp.category} expense of ${fmtCents(exp.amountCents)}: ${exp.description}`,
+        { entity: "PettyExpense", target: exp.category },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoRecordNarcoticWastage(
+  state: DemoSandboxState,
+  input: {
+    drugId: string;
+    drugName: string;
+    batchNo?: string;
+    quantity: number;
+    reason: string;
+    witnessName: string;
+    witnessRegNo: string;
+  },
+): DemoSandboxState {
+  const rec: NarcoticWastageRecord = {
+    id: demoId("nw"),
+    drugId: input.drugId,
+    drugName: input.drugName,
+    batchNo: input.batchNo?.trim() || undefined,
+    quantity: Math.max(1, Math.round(input.quantity)),
+    reason: clamp(input.reason, 300),
+    witnessName: clamp(input.witnessName, 120),
+    witnessRegNo: clamp(input.witnessRegNo, 64),
+    recordedBy: DEMO_ACTOR.uid,
+    recordedByName: DEMO_ACTOR.name,
+    createdAt: new Date(),
+  };
+  return {
+    ...state,
+    narcoticWastage: [rec, ...state.narcoticWastage],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "NARCOTIC_WASTAGE",
+        `Logged dual-witness wastage of ${rec.quantity} ${rec.drugName} (Witness: ${rec.witnessName})`,
+        { entity: "NarcoticWastage", target: rec.drugName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoSavePatientFamily(
+  state: DemoSandboxState,
+  input: {
+    id?: string;
+    householdName: string;
+    primaryPhone: string;
+    membersSummary: string;
+    sharedAllergies?: string;
+    chronicConditions?: string;
+    adherenceScore?: number;
+  },
+): DemoSandboxState {
+  const now = new Date();
+  const id = input.id || demoId("fam");
+  const existing = state.patientFamilies.find((f) => f.id === id);
+  const nextRec: PatientFamilyRecord = {
+    id,
+    householdName: clamp(input.householdName, 120),
+    primaryPhone: clamp(input.primaryPhone, 40),
+    membersSummary: clamp(input.membersSummary, 400),
+    sharedAllergies: input.sharedAllergies?.trim() || undefined,
+    chronicConditions: input.chronicConditions?.trim() || undefined,
+    adherenceScore:
+      typeof input.adherenceScore === "number"
+        ? Math.max(0, Math.min(100, Math.round(input.adherenceScore)))
+        : existing?.adherenceScore ?? 92,
+    createdBy: existing?.createdBy ?? DEMO_ACTOR.uid,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  return {
+    ...state,
+    patientFamilies: existing
+      ? state.patientFamilies.map((f) => (f.id === id ? nextRec : f))
+      : [nextRec, ...state.patientFamilies],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "PATIENT_FAMILY_SAVE",
+        `Saved family clinical graph for ${nextRec.householdName}`,
+        { entity: "PatientFamily", target: nextRec.householdName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoCreateDeliveryDispatch(
+  state: DemoSandboxState,
+  input: {
+    saleSerial: string;
+    patientName: string;
+    patientPhone: string;
+    address: string;
+    riderName: string;
+    notes?: string;
+  },
+): DemoSandboxState {
+  const now = new Date();
+  const rec: DeliveryDispatchRecord = {
+    id: demoId("del"),
+    saleSerial: clamp(input.saleSerial, 48),
+    patientName: clamp(input.patientName, 120),
+    patientPhone: clamp(input.patientPhone, 40),
+    address: clamp(input.address, 240),
+    riderName: clamp(input.riderName, 120),
+    otpCode: String(Math.floor(100000 + Math.random() * 900000)),
+    status: "DISPATCHED",
+    notes: input.notes?.trim() || undefined,
+    createdBy: DEMO_ACTOR.uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    ...state,
+    deliveries: [rec, ...state.deliveries],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "DELIVERY_DISPATCH",
+        `Dispatched ${rec.saleSerial} via ${rec.riderName} (OTP issued)`,
+        { entity: "Delivery", target: rec.saleSerial },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoUpdateDeliveryDispatchStatus(
+  state: DemoSandboxState,
+  deliveryId: string,
+  status: DeliveryStatus,
+): DemoSandboxState {
+  const now = new Date();
+  const target = state.deliveries.find((d) => d.id === deliveryId);
+  return {
+    ...state,
+    deliveries: state.deliveries.map((d) =>
+      d.id === deliveryId ? { ...d, status, updatedAt: now } : d,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "DELIVERY_UPDATE",
+        `Marked delivery ${target?.saleSerial || deliveryId} as ${status}`,
+        { entity: "Delivery", target: target?.saleSerial || deliveryId },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoRecordNoSaleDrawerOpen(
+  state: DemoSandboxState,
+  reason: string,
+): DemoSandboxState {
+  const openShift = state.shifts.find((s) => s.status === "OPEN");
+  return {
+    ...state,
+    shifts: openShift
+      ? state.shifts.map((s) =>
+          s.id === openShift.id ? { ...s, noSaleOpens: (s.noSaleOpens ?? 0) + 1 } : s,
+        )
+      : state.shifts,
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "NO_SALE_DRAWER",
+        `No-Sale Cash Drawer opened by ${DEMO_ACTOR.name}: ${reason || "Manual Drawer Check"}`,
+        { entity: "Shift", target: openShift?.id || "POS Counter" },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoAnonymizeDebtorPii(
+  state: DemoSandboxState,
+  debtorId: string,
+): DemoSandboxState {
+  const target = state.debtors.find((d) => d.id === debtorId);
+  if (!target) return state;
+  const token = anonymizePatientPiiSummary(`${debtorId}:${target.name}`);
+  return {
+    ...state,
+    debtors: state.debtors.map((d) =>
+      d.id === debtorId ? { ...d, name: token, phone: "ERASED", updatedAt: new Date() } : d,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "PII_ERASURE",
+        `Anonymized PII for settled debtor record ${debtorId} per privacy request`,
+        { entity: "Privacy", target: token },
       ),
       ...state.auditEvents,
     ],

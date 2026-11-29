@@ -24,20 +24,21 @@ describe("Zero-PII Sanitizer & Media Validators", () => {
     expect(clean).not.toContain("412 8890");
     expect(clean).not.toContain("kasun@example.com");
     expect(clean).not.toContain("SLMC-31042");
-    expect(clean).toContain("[NIC_REDACTED]");
-    expect(clean).toContain("[EMAIL_REDACTED]");
-    expect(clean).toContain("[SLMC_REDACTED]");
+    expect(clean).toContain("[REDACTED_ID]");
+    expect(clean).toContain("[REDACTED_EMAIL]");
+    expect(clean).toContain("[REDACTED_REG]");
+    expect(clean).toContain("[REDACTED_PHONE]");
   });
 
   it("validates allowed image and audio MIME types and rejects unsupported payloads", () => {
-    const sampleImg = Buffer.from("fakejpegdata").toString("base64");
+    const sampleImg = Buffer.from("fakejpegdata-valid-payload-sample-123456").toString("base64");
     const validImg = validateBase64Image(`data:image/jpeg;base64,${sampleImg}`, "image/jpeg");
     expect(validImg.mimeType).toBe("image/jpeg");
     expect(validImg.cleanBase64).toBe(sampleImg);
 
     expect(() => validateBase64Image(sampleImg, "image/svg+xml")).toThrow(/Unsupported/);
 
-    const sampleAudio = Buffer.from("fakewebmdata").toString("base64");
+    const sampleAudio = Buffer.from("fakewebmdata-valid-payload-sample-123456").toString("base64");
     const validAudio = validateBase64Audio(sampleAudio, "audio/webm;codecs=opus");
     expect(validAudio.mimeType).toBe("audio/webm");
     expect(() => validateBase64Audio(sampleAudio, "application/pdf")).toThrow(/Unsupported/);

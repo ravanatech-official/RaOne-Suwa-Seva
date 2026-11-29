@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ArrowRight,
   Bot,
@@ -18,8 +18,16 @@ import {
   buildDeterministicBriefingText,
   runLocalJarvisCommand,
 } from "@/lib/agent-engine";
-import { sanitizeCatalogForAi } from "@/lib/ai-sanitizer";
+import {
+  detectPromptInjectionAttempt,
+  sanitizeCatalogForAi,
+} from "@/lib/ai-sanitizer";
 import { auth } from "@/lib/firebase";
+import {
+  getCachedJarvisReply,
+  getScreenAwareJarvisPrompts,
+  setCachedJarvisReply,
+} from "@/lib/jarvis-nlp-ext";
 import type { AiLanguage } from "@/lib/pharmacy-types";
 import { usePharmacy, type JarvisCartQueueItem } from "./firebase-provider";
 import { Button, Card, StatusText } from "./ui";
@@ -42,11 +50,17 @@ const QUICK_STARTERS: { label: string; query: string }[] = [
 
 export function JarvisAssistant() {
   const router = useRouter();
+  const pathname = usePathname() || "/dashboard";
+  const screenPrompts = getScreenAwareJarvisPrompts(pathname);
   const {
     isAuthorized,
     isDemo,
     isOnline,
     drugsWithStock,
+    stocks,
+    sales,
+    purchaseOrders,
+    pettyExpenses,
     agentDigest,
     jarvisOpen,
     setJarvisOpen,
@@ -60,6 +74,7 @@ export function JarvisAssistant() {
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [turns, setTurns] = useState<JarvisTurn[]>([]);
+  const [lastReferencedDrugId, setLastReferencedDrugId] = useState<string | undefined>(undefined);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -89,7 +104,12 @@ export function JarvisAssistant() {
     return () => clearTimeout(t);
   }, [jarvisOpen]);
 
-  if (!isAuthorized || !jarvisOpen) return null;
+  const turnSeqRef = useRef(0);
+
+  function nextTurnId(prefix: "u" | "a"): string {
+    turnSeqRef.current += 1;
+    return `${prefix}_${turnSeqRef.current}`;
+  }
 
   async function submitQuery(rawQuery: string, forceLocal = false) {
     const clean = rawQuery.trim();
@@ -97,26 +117,88 @@ export function JarvisAssistant() {
 
     setError(null);
     setInput("");
-    const userTurnId = `u_${Date.now().toString(36)}`;
+
+    // Skill 074: Client-side pre-flight Prompt Injection Guard ($0 latency)
+    const injection = detectPromptInjectionAttempt(clean);
+    if (injection.blocked) {
+      setTurns((prev) => [
+        ...prev,
+        { id: nextTurnId("u"), role: "user", text: clean },
+        {
+          id: nextTurnId("a"),
+          role: "assistant",
+          text: injection.reason || "Blocked by Zero-Trust AI Shield.",
+          modelUsed: "Zero-Trust AI Shield",
+        },
+      ]);
+      return;
+    }
+
+    const userTurnId = nextTurnId("u");
     setTurns((prev) => [...prev, { id: userTurnId, role: "user", text: clean }]);
 
-    // Demo Sandbox or offline local fast-path ($0 cost, 0ms latency)
-    if (isDemo || !isOnline || forceLocal) {
-      const res = runLocalJarvisCommand({
-        query: clean,
-        drugs: drugsWithStock,
-        digest: agentDigest,
-        language,
-      });
+    const lastDrugName = lastReferencedDrugId
+      ? drugsWithStock.find((d) => d.id === lastReferencedDrugId)?.name
+      : undefined;
+
+    // Deterministic-First Router for Zero-Cost 0ms Triage, Regimen, Sig Calc, P&L, Pronoun Memory, or Offline/Demo Sandbox
+    const localResult = runLocalJarvisCommand({
+      query: clean,
+      drugs: drugsWithStock,
+      digest: agentDigest,
+      language,
+      lastReferencedDrugId,
+      sales,
+      stocks,
+      purchaseOrders,
+      pettyExpenses,
+    });
+    if (localResult.referencedDrugId) {
+      setLastReferencedDrugId(localResult.referencedDrugId);
+    }
+
+    const isDeterministicPriority =
+      localResult.intent === "ADD_TO_CART" ||
+      localResult.intent === "NAVIGATE" ||
+      localResult.intent === "SIG_CALC" ||
+      localResult.intent === "FINANCIAL_QA" ||
+      localResult.intent === "TRIAGE" ||
+      localResult.intent === "REGIMEN" ||
+      localResult.intent === "REORDER_ADVICE" ||
+      localResult.intent === "EXPIRY_CHECK";
+
+    if (isDemo || !isOnline || forceLocal || isDeterministicPriority) {
+      const replyTurnId = nextTurnId("a");
       setTurns((prev) => [
         ...prev,
         {
-          id: `a_${Date.now().toString(36)}`,
+          id: replyTurnId,
           role: "assistant",
-          text: res.replyText,
-          navigatePath: res.navigatePath,
-          addToCartItems: res.addToCartItems,
-          modelUsed: isDemo ? "Demo Local Copilot" : "Offline Deterministic Engine",
+          text: localResult.replyText,
+          navigatePath: localResult.navigatePath,
+          addToCartItems: localResult.addToCartItems,
+          modelUsed: isDemo
+            ? "Demo 200-Skill Engine ($0)"
+            : isDeterministicPriority
+              ? "Deterministic Fast-Path ($0)"
+              : "Offline Copilot Engine",
+        },
+      ]);
+      return;
+    }
+
+    const cacheKey = `${language}:${lastDrugName ?? ""}:${clean}`;
+    const cachedReply = getCachedJarvisReply(cacheKey);
+    if (cachedReply) {
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: nextTurnId("a"),
+          role: "assistant",
+          text: cachedReply,
+          navigatePath: localResult.navigatePath,
+          addToCartItems: localResult.addToCartItems,
+          modelUsed: "Semantic LRU Cache ($0)",
         },
       ]);
       return;
@@ -137,6 +219,7 @@ export function JarvisAssistant() {
           query: clean,
           mode: "command",
           language,
+          lastReferencedDrugName: lastDrugName,
           catalog: sanitizeCatalogForAi(drugsWithStock),
           summaryContext: buildDeterministicBriefingText(agentDigest, language),
         }),
@@ -152,12 +235,15 @@ export function JarvisAssistant() {
         throw new Error(data.error || "J.A.R.V.I.S request failed.");
       }
 
+      const replyText = data.replyText || "Done.";
+      setCachedJarvisReply(cacheKey, replyText);
+      const replyTurnId = nextTurnId("a");
       setTurns((prev) => [
         ...prev,
         {
-          id: `a_${Date.now().toString(36)}`,
+          id: replyTurnId,
           role: "assistant",
-          text: data.replyText || "Done.",
+          text: replyText,
           navigatePath: data.navigatePath,
           addToCartItems: data.addToCartItems,
           modelUsed: data.model,
@@ -169,6 +255,8 @@ export function JarvisAssistant() {
       setLoading(false);
     }
   }
+
+  if (!isAuthorized || !jarvisOpen) return null;
 
   async function toggleVoiceRecording() {
     setError(null);
@@ -405,16 +493,28 @@ export function JarvisAssistant() {
                   Ask in English, Sinhala (සිංහල), or Tamil (தமிழ்)
                 </p>
                 <p className="mt-1">
-                  Try voice or text commands like adding medicines to POS, checking expiring batches,
-                  reviewing smart Purchase Order drafts, or navigating anywhere in one click.
+                  Supports Singlish/Tanglish queries (e.g. &ldquo;sugar pethi&rdquo;, &ldquo;una
+                  pethi&rdquo;), hands-free voice stock audit (&ldquo;Stock audit Paracetamol count
+                  45&rdquo;), and screen-aware commands.
                 </p>
               </div>
               <div>
                 <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-sky-300/65">
-                  One-Tap Starter Commands
+                  Screen-Aware Prompts ({pathname})
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {QUICK_STARTERS.map((st) => (
+                  {screenPrompts.map((promptText) => (
+                    <button
+                      key={promptText}
+                      type="button"
+                      onClick={() => void submitQuery(promptText)}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-brand-400/35 bg-[#061c3d] px-3 py-2.5 text-left text-xs font-medium text-sky-100 transition hover:border-brand-400/70 hover:bg-[#0b254b]"
+                    >
+                      <span className="truncate">{promptText}</span>
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand-300" />
+                    </button>
+                  ))}
+                  {QUICK_STARTERS.slice(0, 2).map((st) => (
                     <button
                       key={st.label}
                       type="button"
@@ -444,7 +544,7 @@ export function JarvisAssistant() {
                   </span>
                   <div className="flex items-center gap-2">
                     {turn.modelUsed && (
-                      <StatusText tone="info">{turn.modelUsed}</StatusText>
+                      <StatusText tone="neutral">{turn.modelUsed}</StatusText>
                     )}
                     {turn.role === "assistant" && (
                       <button

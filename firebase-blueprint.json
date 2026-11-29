@@ -30,6 +30,7 @@
         "email": { "type": "string", "maxLength": 160 },
         "address": { "type": "string", "maxLength": 240 },
         "location": { "type": "string", "maxLength": 120 },
+        "creditTermDays": { "type": "integer" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -51,6 +52,18 @@
         "reorderLevel": { "type": "integer" },
         "isControlled": { "type": "boolean" },
         "scheduleClass": { "type": "string", "enum": ["OTC", "PRESCRIPTION", "CONTROLLED_S2", "NARCOTIC_S3"] },
+        "ceilingPriceCents": { "type": "integer" },
+        "vatExempt": { "type": "boolean" },
+        "taxRatePct": { "type": "number" },
+        "packSize": { "type": "integer" },
+        "subUnitName": { "type": "string", "maxLength": 24 },
+        "maxDailyDoseMg": { "type": "integer" },
+        "pregnancyCategory": { "type": "string", "enum": ["A", "B", "C", "D", "X"] },
+        "renalAdjustEgfr": { "type": "integer" },
+        "isColdChain": { "type": "boolean" },
+        "abcClass": { "type": "string", "enum": ["A", "B", "C"] },
+        "vedClass": { "type": "string", "enum": ["V", "E", "D"] },
+        "genericGroup": { "type": "string", "maxLength": 64 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -59,7 +72,7 @@
     },
     "StockBatch": {
       "title": "StockBatch",
-      "description": "Received inventory batch tracked for FEFO expiry & multi-branch control",
+      "description": "Received inventory batch tracked for FEFO expiry, cold-chain & multi-branch control",
       "type": "object",
       "properties": {
         "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -72,6 +85,12 @@
         "remaining": { "type": "integer" },
         "buyingPrice": { "type": "integer" },
         "sellingPrice": { "type": "integer" },
+        "mrpCents": { "type": "integer" },
+        "tempMinC": { "type": "number" },
+        "tempMaxC": { "type": "number" },
+        "lastTempC": { "type": "number" },
+        "lastTempAt": { "type": "string", "format": "date-time" },
+        "isConsignment": { "type": "boolean" },
         "expiryDate": { "type": "string", "format": "date-time" },
         "quarantined": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -99,6 +118,14 @@
         "insuranceProvider": { "type": "string", "maxLength": 100 },
         "insurancePolicyNo": { "type": "string", "maxLength": 64 },
         "insuranceClaimCents": { "type": "integer" },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "splitTendersJson": { "type": "string", "maxLength": 600 },
+        "opdFeeCents": { "type": "integer" },
+        "vatCents": { "type": "integer" },
+        "cogsCents": { "type": "integer" },
+        "mdrFeeCents": { "type": "integer" },
+        "hmacSignature": { "type": "string", "maxLength": 128 },
+        "voided": { "type": "boolean" },
         "itemCount": { "type": "integer" },
         "soldBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "soldByName": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -132,6 +159,7 @@
         "amountOwed": { "type": "integer" },
         "deposit": { "type": "integer" },
         "settled": { "type": "boolean" },
+        "creditLimitCents": { "type": "integer" },
         "dueDate": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -173,6 +201,15 @@
         "requireStepUpForSensitive": { "type": "boolean" },
         "webhookUrl": { "type": "string", "maxLength": 240 },
         "loyaltyEarnRate": { "type": "integer" },
+        "minMarginFloorPct": { "type": "number" },
+        "safeDropThresholdCents": { "type": "integer" },
+        "enableAutoBlurPrivacy": { "type": "boolean" },
+        "dailyReadBudgetLimit": { "type": "integer" },
+        "vatRatePct": { "type": "number" },
+        "mdrRatePct": { "type": "number" },
+        "canaryFlags": { "type": "string", "maxLength": 300 },
+        "whitelistedTerminals": { "type": "string", "maxLength": 300 },
+        "closedThroughMonth": { "type": "string", "maxLength": 16 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -288,6 +325,10 @@
         "expectedCashCents": { "type": "integer" },
         "actualCashCents": { "type": "integer" },
         "varianceCents": { "type": "integer" },
+        "noSaleOpens": { "type": "integer" },
+        "safeDropTotalCents": { "type": "integer" },
+        "coldChainVerified": { "type": "boolean" },
+        "pharmacistLicenseNo": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["OPEN", "CLOSED", "APPROVED"] },
         "notes": { "type": "string", "maxLength": 300 },
         "managerApprovedBy": { "type": "string", "maxLength": 120 },
@@ -306,6 +347,8 @@
         "points": { "type": "integer" },
         "lifetimeSpendCents": { "type": "integer" },
         "visits": { "type": "integer" },
+        "tierOverride": { "type": "string", "enum": ["SILVER", "GOLD", "PLATINUM"] },
+        "pointsExpiresAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -349,6 +392,92 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["proposalKey", "type", "severity", "title", "summary", "recommendedAction", "payloadJson", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "ColdChainLog": {
+      "title": "ColdChainLog",
+      "description": "2C-8C vaccine/insulin refrigerator telemetry & excursion quarantine log",
+      "type": "object",
+      "properties": {
+        "unitName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tempCelsius": { "type": "number" },
+        "inRange": { "type": "boolean" },
+        "excursionBatchesFlagged": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["unitName", "tempCelsius", "inRange", "excursionBatchesFlagged", "recordedBy", "recordedByName", "createdAt"]
+    },
+    "PettyExpense": {
+      "title": "PettyExpense",
+      "description": "Pharmacy petty cash & operational expense ledger entry",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "amountCents": { "type": "integer" },
+        "voucherRef": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "description", "amountCents", "recordedBy", "recordedByName", "createdAt"]
+    },
+    "NarcoticWastage": {
+      "title": "NarcoticWastage",
+      "description": "Dual-witness S2/S3 breakage, spillage, or destruction register",
+      "type": "object",
+      "properties": {
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "batchNo": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "integer" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "witnessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "witnessRegNo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "recordedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recordedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drugId", "drugName", "quantity", "reason", "witnessName", "witnessRegNo", "recordedBy", "recordedByName", "createdAt"]
+    },
+    "PatientFamily": {
+      "title": "PatientFamily",
+      "description": "Household chronic & shared allergy graph for clinical safety checks",
+      "type": "object",
+      "properties": {
+        "householdName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "primaryPhone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "membersSummary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "sharedAllergies": { "type": "string", "maxLength": 300 },
+        "chronicConditions": { "type": "string", "maxLength": 300 },
+        "adherenceScore": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["householdName", "primaryPhone", "membersSummary", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DeliveryDispatch": {
+      "title": "DeliveryDispatch",
+      "description": "Home delivery rider dispatch & OTP confirmation record",
+      "type": "object",
+      "properties": {
+        "saleSerial": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "patientPhone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "riderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "otpCode": { "type": "string", "minLength": 4, "maxLength": 12 },
+        "status": { "type": "string", "enum": ["PENDING", "DISPATCHED", "DELIVERED", "CANCELLED"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["saleSerial", "patientName", "patientPhone", "address", "riderName", "otpCode", "status", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -423,6 +552,26 @@
     "/aiProposals/{proposalId}": {
       "schema": { "$ref": "#/entities/AiProposal" },
       "description": "Autonomous Agent draft action proposals and daily briefings awaiting manager review"
+    },
+    "/coldChainLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ColdChainLog" },
+      "description": "2C-8C refrigerator temperature logs"
+    },
+    "/pettyExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/PettyExpense" },
+      "description": "Pharmacy petty cash expenses"
+    },
+    "/narcoticWastage/{entryId}": {
+      "schema": { "$ref": "#/entities/NarcoticWastage" },
+      "description": "Dual-witness controlled drug wastage log"
+    },
+    "/patientFamilies/{familyId}": {
+      "schema": { "$ref": "#/entities/PatientFamily" },
+      "description": "Family chronic & shared allergy profiles"
+    },
+    "/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryDispatch" },
+      "description": "Home delivery rider dispatch & OTP records"
     }
   }
 }

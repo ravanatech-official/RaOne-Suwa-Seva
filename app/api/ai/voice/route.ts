@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { redactPiiText, validateBase64Audio } from "@/lib/ai-sanitizer";
+import { detectPromptInjectionAttempt, redactPiiText, validateBase64Audio } from "@/lib/ai-sanitizer";
 import { extractBearerToken, verifyFirebaseIdToken } from "@/lib/firebase-auth-verify";
 import {
   AI_MODELS,
@@ -59,6 +59,16 @@ export async function POST(req: NextRequest) {
       { error: parsed.error.issues[0]?.message ?? "Invalid voice payload" },
       { status: 400, headers: HEADERS },
     );
+  }
+
+  if (parsed.data.action === "speak") {
+    const injection = detectPromptInjectionAttempt(parsed.data.text);
+    if (injection.blocked) {
+      return Response.json(
+        { error: injection.reason || "Blocked speech input" },
+        { status: 400, headers: HEADERS },
+      );
+    }
   }
 
   try {
