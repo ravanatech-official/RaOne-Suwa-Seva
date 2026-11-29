@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bot,
   Boxes,
   Clock,
   CreditCard,
@@ -83,8 +84,11 @@ export default function DashboardPage() {
     debtors,
     auditEvents,
     unreadAuditCount,
+    aiProposals,
+    setJarvisOpen,
     seedStarterPharmacyCatalog,
   } = usePharmacy();
+  const pendingProposalsCount = aiProposals.filter((p) => p.status === "PENDING").length;
   const [nowMs] = useState(() => Date.now());
   const [seeding, setSeeding] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
@@ -201,6 +205,45 @@ export default function DashboardPage() {
           {seedError}
         </Card>
       )}
+
+      {/* Autonomous Agent Morning Watch Strip */}
+      <Card className="mb-5 border-brand-400/35 bg-[#061c3d]/90 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-brand-400/35 bg-brand-600/25 text-brand-300">
+              <Bot className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-sky-50">
+                Autonomous Agent Morning Watch
+              </p>
+              <p className="truncate text-xs text-sky-300/80">
+                {pendingProposalsCount > 0
+                  ? `${pendingProposalsCount} pending human-approval proposal(s) ready (Smart PO Drafts, FEFO Transfers & Watchdogs).`
+                  : "All inventory forecasts and FEFO checks are healthy. Ask J.A.R.V.I.S anytime (Ctrl+K)."}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setJarvisOpen(true)}
+              className="px-3 py-1.5 text-xs whitespace-nowrap"
+            >
+              <Bot className="h-3.5 w-3.5 text-brand-300" />
+              Ask J.A.R.V.I.S
+            </Button>
+            <Link
+              href="/assistant"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-brand-400/35 bg-brand-600/25 px-3 py-1.5 text-xs font-medium text-sky-50 transition hover:bg-brand-600/40 whitespace-nowrap"
+            >
+              Review Proposals{pendingProposalsCount > 0 ? ` (${pendingProposalsCount})` : ""}
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        </div>
+      </Card>
 
       {/* KPI Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

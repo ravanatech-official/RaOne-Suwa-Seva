@@ -47,7 +47,7 @@ export const ReceiptPayloadSchema = z
       .min(1)
       .max(120)
       .regex(NO_CONTROL_CHARS_RE, "Invalid characters in cashier"),
-    paymentMethod: z.enum(["CASH", "CARD", "DIGITAL"]),
+    paymentMethod: z.enum(["CASH", "CARD", "DIGITAL", "INSURANCE"]),
     customerName: z
       .string()
       .trim()

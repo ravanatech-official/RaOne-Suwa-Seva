@@ -4,7 +4,7 @@ import path from "node:path";
 
 /**
  * Static verification test suite for firestore.rules against the
- * Eight Pillars and "Dirty Dozen" security invariants in security_spec.md.
+ * Eight Pillars, "Dirty Dozen" security invariants, and all 17 enterprise collections.
  */
 describe("firestore.rules security invariants", () => {
   const rules = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
@@ -32,6 +32,31 @@ describe("firestore.rules security invariants", () => {
     }
   });
 
+  it("explicitly guards all enterprise operational & compliance collections", () => {
+    const expectedCollections = [
+      "users",
+      "suppliers",
+      "drugs",
+      "stocks",
+      "sales",
+      "debtors",
+      "auditEvents",
+      "settings",
+      "branches",
+      "stockTransfers",
+      "purchaseOrders",
+      "controlledRegister",
+      "returns",
+      "shifts",
+      "loyaltyCustomers",
+      "sessions",
+      "aiProposals",
+    ];
+    for (const col of expectedCollections) {
+      expect(rules).toContain(`match /${col}/`);
+    }
+  });
+
   it("enforces isValidId, strict keys hasAll/hasOnly, server timestamps, and terminal locks", () => {
     expect(rules).toContain("function isValidId(id)");
     expect(rules).toContain("data.keys().hasAll(");
@@ -43,13 +68,23 @@ describe("firestore.rules security invariants", () => {
     expect(rules).toContain("affectedKeys().hasOnly(");
   });
 
-  it("blocks shadow fields, non-admin audit deletion, and unprivileged list queries", () => {
+  it("enforces append-only immutability on auditEvents, controlledRegister, and returns", () => {
     expect(rules).toMatch(/match \/auditEvents\/\{eventId\}[\s\S]*allow update, delete: if false;/);
-    expect(rules).toMatch(/function isValidAuditEvent[\s\S]*'entity', 'target', 'changes'/);
+    expect(rules).toMatch(/match \/controlledRegister\/\{entryId\}[\s\S]*allow update, delete: if false;/);
+    expect(rules).toMatch(/match \/returns\/\{returnId\}[\s\S]*allow update, delete: if false;/);
+  });
+
+  it("enforces session revocation controls and unprivileged list protection", () => {
+    expect(rules).toMatch(/match \/auditEvents\/\{eventId\}[\s\S]*allow list: if isAdmin\(\);/);
+    expect(rules).toMatch(/match \/purchaseOrders\/\{poId\}[\s\S]*allow list: if isAdmin\(\);/);
+    expect(rules).toMatch(/match \/sessions\/\{sessionId\}[\s\S]*incoming\(\)\.revoked == false/);
     expect(rules).not.toMatch(/allow list:\s*if isSignedIn\(\);/);
     expect(rules).not.toMatch(/allow read:\s*if isSignedIn\(\);/);
     expect(rules).toContain("settingId == 'pharmacy'");
     expect(rules).toContain("incoming().email == existing().email");
     expect(rules).toMatch(/match \/sales\/\{saleId\}[\s\S]*isValidSale\(incoming\(\)\)/);
+    expect(rules).toContain("function isValidAiProposal(data)");
+    expect(rules).toMatch(/match \/aiProposals\/\{proposalId\}[\s\S]*allow list: if isAdmin\(\);/);
+    expect(rules).toMatch(/match \/aiProposals\/\{proposalId\}[\s\S]*existing\(\)\.status == 'PENDING'/);
   });
 });

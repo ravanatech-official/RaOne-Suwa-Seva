@@ -1,9 +1,21 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Database, RefreshCw, Save } from "lucide-react";
+import {
+  BellRing,
+  CheckCircle2,
+  Database,
+  KeyRound,
+  QrCode,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  WifiOff,
+} from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
+import { StepUpAuthModal } from "@/components/security-overlays";
+import { auth } from "@/lib/firebase";
 import { FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID } from "@/lib/firebase";
 import { SUPPORTED_CURRENCIES } from "@/lib/money";
 import { FIELD_LIMITS, PharmacySettings } from "@/lib/pharmacy-types";
@@ -35,18 +47,49 @@ function SettingsForm({
   const [expiryAlertDays, setExpiryAlertDays] = useState(
     String(initialSettings.expiryAlertDays),
   );
+  const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(
+    String(initialSettings.idleTimeoutMinutes ?? 15),
+  );
+  const [maxDiscountPct, setMaxDiscountPct] = useState(
+    String(initialSettings.maxDiscountPct ?? 25),
+  );
+  const [loyaltyEarnRate, setLoyaltyEarnRate] = useState(
+    String(initialSettings.loyaltyEarnRate ?? 1),
+  );
+  const [requireStepUpForSensitive, setRequireStepUpForSensitive] = useState(
+    Boolean(initialSettings.requireStepUpForSensitive),
+  );
+  const [webhookUrl, setWebhookUrl] = useState(initialSettings.webhookUrl || "");
+
   const [pending, setPending] = useState(false);
+  const [webhookStatus, setWebhookStatus] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stepUpOpen, setStepUpOpen] = useState(false);
 
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
+  async function commitSave() {
     setError(null);
     setSavedNotice(false);
     const low = Number(lowStockThreshold);
     const exp = Number(expiryAlertDays);
+    const idle = Number(idleTimeoutMinutes);
+    const maxDisc = Number(maxDiscountPct);
+    const loyalty = Number(loyaltyEarnRate);
+
     if (!Number.isFinite(low) || low < 1 || !Number.isFinite(exp) || exp < 1) {
       setError("Thresholds must be positive integers.");
+      return;
+    }
+    if (!Number.isFinite(idle) || idle < 1 || idle > 240) {
+      setError("Idle screen-lock timeout must be between 1 and 240 minutes.");
+      return;
+    }
+    if (!Number.isFinite(maxDisc) || maxDisc < 0 || maxDisc > 100) {
+      setError("Max POS discount cap must be between 0% and 100%.");
+      return;
+    }
+    if (!Number.isFinite(loyalty) || loyalty < 0 || loyalty > 100) {
+      setError("Loyalty earn rate must be between 0 and 100.");
       return;
     }
 
@@ -59,6 +102,11 @@ function SettingsForm({
         currency,
         lowStockThreshold: Math.round(low),
         expiryAlertDays: Math.round(exp),
+        idleTimeoutMinutes: Math.round(idle),
+        maxDiscountPct: Math.round(maxDisc),
+        requireStepUpForSensitive,
+        webhookUrl: webhookUrl.trim(),
+        loyaltyEarnRate: Math.round(loyalty),
       });
       setSavedNotice(true);
     } catch (err) {
@@ -68,88 +116,425 @@ function SettingsForm({
     }
   }
 
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (initialSettings.requireStepUpForSensitive) {
+      setStepUpOpen(true);
+      return;
+    }
+    void commitSave();
+  }
+
+  async function sendTestWebhook() {
+    setWebhookStatus(null);
+    if (!webhookUrl.trim()) {
+      setWebhookStatus("Enter an HTTPS Slack / Discord / Teams webhook URL first.");
+      return;
+    }
+    if (isDemo || !auth.currentUser) {
+      setWebhookStatus(
+        "Demo Sandbox note: live outbound SSRF-protected webhooks dispatch only in authenticated production mode.",
+      );
+      return;
+    }
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch("/api/alerts/webhook", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          webhookUrl: webhookUrl.trim(),
+          action: "SETTINGS_WEBHOOK_TEST",
+          actorName: auth.currentUser.displayName || auth.currentUser.email || "Manager",
+          description: "Test alert from RaOne Suwa Seva Governance Console.",
+          target: branchName,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        delivered?: boolean;
+        error?: string;
+      };
+      setWebhookStatus(
+        res.ok && data.delivered
+          ? "Test alert delivered successfully."
+          : data.error || "Webhook endpoint did not return 2xx.",
+      );
+    } catch {
+      setWebhookStatus("Failed to reach /api/alerts/webhook.");
+    }
+  }
+
   return (
-    <form onSubmit={handleSave} className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Input
-          label="Company / Organization"
-          value={companyName}
-          onChange={(e) => setCompanyName(e.target.value)}
-          maxLength={FIELD_LIMITS.companyNameMax}
-          required
-        />
-        <Input
-          label="Application Title"
-          value={appName}
-          onChange={(e) => setAppName(e.target.value)}
-          maxLength={FIELD_LIMITS.appNameMax}
-          required
-        />
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Input
-          label="Pharmacy Branch Name"
-          value={branchName}
-          onChange={(e) => setBranchName(e.target.value)}
-          maxLength={FIELD_LIMITS.branchNameMax}
-          required
-        />
-        <Select
-          label="Display Currency"
-          value={currency}
-          onChange={(e) => setCurrency(e.target.value)}
-        >
-          {SUPPORTED_CURRENCIES.map((c) => (
-            <option key={c.code} value={c.code}>
-              {c.label}
-            </option>
-          ))}
-        </Select>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Input
-          label="Low Stock Alert Threshold (units)"
-          type="number"
-          min="1"
-          max="10000"
-          value={lowStockThreshold}
-          onChange={(e) => setLowStockThreshold(e.target.value)}
-          required
-        />
-        <Input
-          label="Expiry Alert Window (days)"
-          type="number"
-          min="1"
-          max="365"
-          value={expiryAlertDays}
-          onChange={(e) => setExpiryAlertDays(e.target.value)}
-          required
-        />
-      </div>
-
-      {error && (
-        <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
-          {error}
-        </p>
-      )}
-      {savedNotice && (
-        <div className="flex items-center gap-2 rounded-lg border border-brand-400/35 bg-brand-600/20 px-3 py-2 text-xs font-medium text-brand-100">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-300" />
-          {isDemo
-            ? "Demo pharmacy settings updated in local sandbox memory."
-            : `Global pharmacy configuration synced to ${FIREBASE_DATABASE_ID}.`}
+    <>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Company / Organization"
+            value={companyName}
+            onChange={(e) => setCompanyName(e.target.value)}
+            maxLength={FIELD_LIMITS.companyNameMax}
+            required
+          />
+          <Input
+            label="Application Title"
+            value={appName}
+            onChange={(e) => setAppName(e.target.value)}
+            maxLength={FIELD_LIMITS.appNameMax}
+            required
+          />
         </div>
-      )}
 
-      <div className="pt-2">
-        <Button type="submit" disabled={pending}>
-          <Save className="h-4 w-4" />
-          {pending ? "Saving..." : "Save Global Settings"}
-        </Button>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Pharmacy Branch Name"
+            value={branchName}
+            onChange={(e) => setBranchName(e.target.value)}
+            maxLength={FIELD_LIMITS.branchNameMax}
+            required
+          />
+          <Select
+            label="Display Currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+          >
+            {SUPPORTED_CURRENCIES.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Low Stock Alert Threshold (units)"
+            type="number"
+            min="1"
+            max="10000"
+            value={lowStockThreshold}
+            onChange={(e) => setLowStockThreshold(e.target.value)}
+            required
+          />
+          <Input
+            label="Expiry Alert Window (days)"
+            type="number"
+            min="1"
+            max="365"
+            value={expiryAlertDays}
+            onChange={(e) => setExpiryAlertDays(e.target.value)}
+            required
+          />
+        </div>
+
+        <div className="border-t border-[#14396b] pt-4">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-brand-200">
+            Zero-Trust Security &amp; POS Policy Guardrails
+          </p>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Input
+              label="Idle Screen Lock (min)"
+              type="number"
+              min="1"
+              max="240"
+              value={idleTimeoutMinutes}
+              onChange={(e) => setIdleTimeoutMinutes(e.target.value)}
+              required
+            />
+            <Input
+              label="Max POS Discount Cap (%)"
+              type="number"
+              min="0"
+              max="100"
+              value={maxDiscountPct}
+              onChange={(e) => setMaxDiscountPct(e.target.value)}
+              required
+            />
+            <Input
+              label="Loyalty Pts / Currency Unit"
+              type="number"
+              min="0"
+              max="100"
+              value={loyaltyEarnRate}
+              onChange={(e) => setLoyaltyEarnRate(e.target.value)}
+              required
+            />
+          </div>
+
+          <label className="mt-3 flex items-center gap-2 text-xs font-medium text-sky-100">
+            <input
+              type="checkbox"
+              checked={requireStepUpForSensitive}
+              onChange={(e) => setRequireStepUpForSensitive(e.target.checked)}
+              className="rounded border-[#1a4885]"
+            />
+            Require Manager Step-Up PIN Verification before sensitive governance actions
+          </label>
+        </div>
+
+        <div className="space-y-2 border-t border-[#14396b] pt-4">
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <Input
+                label="Critical Security Webhook URL (HTTPS Slack / Discord / Teams)"
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                maxLength={FIELD_LIMITS.webhookUrlMax}
+                placeholder="https://hooks.slack.com/services/..."
+              />
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void sendTestWebhook()}
+            >
+              <BellRing className="h-4 w-4 text-brand-300" />
+              Test Alert
+            </Button>
+          </div>
+          {webhookStatus && (
+            <p className="text-xs text-sky-200/85">{webhookStatus}</p>
+          )}
+        </div>
+
+        {error && (
+          <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+            {error}
+          </p>
+        )}
+        {savedNotice && (
+          <div className="flex items-center gap-2 rounded-lg border border-brand-400/35 bg-brand-600/20 px-3 py-2 text-xs font-medium text-brand-100">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-300" />
+            {isDemo
+              ? "Demo pharmacy settings & security policies updated in local sandbox memory."
+              : `Global pharmacy configuration synced to ${FIREBASE_DATABASE_ID}.`}
+          </div>
+        )}
+
+        <div className="pt-2">
+          <Button type="submit" disabled={pending}>
+            <Save className="h-4 w-4" />
+            {pending ? "Saving..." : "Save Global Settings"}
+          </Button>
+        </div>
+      </form>
+
+      <StepUpAuthModal
+        open={stepUpOpen}
+        actionLabel="Update Global Pharmacy & Security Policies"
+        onCancel={() => setStepUpOpen(false)}
+        onVerified={() => {
+          setStepUpOpen(false);
+          void commitSave();
+        }}
+      />
+    </>
+  );
+}
+
+function SecurityPinAndTotpPanel() {
+  const { profile, isDemo, updateMySecurityProfile } = usePharmacy();
+  const [pin, setPin] = useState("");
+  const [pinMsg, setPinMsg] = useState<string | null>(null);
+  const [savingPin, setSavingPin] = useState(false);
+
+  const [totpSecret, setTotpSecret] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [totpProof, setTotpProof] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState("");
+  const [totpMsg, setTotpMsg] = useState<string | null>(null);
+  const [totpBusy, setTotpBusy] = useState(false);
+
+  async function handleSavePin(e: React.FormEvent) {
+    e.preventDefault();
+    setPinMsg(null);
+    if (!/^\d{4,8}$/.test(pin.trim())) {
+      setPinMsg("Security PIN must be 4 to 8 numeric digits.");
+      return;
+    }
+    setSavingPin(true);
+    try {
+      await updateMySecurityProfile({ pin: pin.trim() });
+      setPin("");
+      setPinMsg("Personal Step-Up & Terminal Unlock PIN updated.");
+    } catch (err) {
+      setPinMsg(err instanceof Error ? err.message : "Could not save PIN.");
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
+  async function startTotpSetup() {
+    setTotpMsg(null);
+    if (isDemo || !auth.currentUser) {
+      setTotpMsg(
+        "Demo Sandbox uses local Step-Up PIN; live TOTP QR enrollment requires a signed-in Firebase account.",
+      );
+      return;
+    }
+    setTotpBusy(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch("/api/security/totp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: "setup" }),
+      });
+      const data = (await res.json()) as {
+        secret?: string;
+        qrDataUrl?: string;
+        proof?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.secret || !data.qrDataUrl) {
+        setTotpMsg(data.error || "Could not initialize 2FA enrollment.");
+        return;
+      }
+      setTotpSecret(data.secret);
+      setQrDataUrl(data.qrDataUrl);
+      setTotpProof(data.proof ?? null);
+    } catch {
+      setTotpMsg("Failed to contact /api/security/totp.");
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function verifyAndEnableTotp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!totpSecret || !auth.currentUser) return;
+    setTotpBusy(true);
+    setTotpMsg(null);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch("/api/security/totp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: "verify",
+          secret: totpSecret,
+          code: totpCode.trim(),
+          proof: totpProof ?? undefined,
+        }),
+      });
+      const data = (await res.json()) as { valid?: boolean; error?: string };
+      if (!res.ok || !data.valid) {
+        setTotpMsg(data.error || "Invalid 6-digit authenticator code.");
+        return;
+      }
+      await updateMySecurityProfile({ totpEnabled: true });
+      setTotpSecret(null);
+      setQrDataUrl(null);
+      setTotpCode("");
+      setTotpMsg("Authenticator 2FA verified and enabled on your profile.");
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  return (
+    <Card className="p-6 space-y-5">
+      <div className="flex items-center justify-between border-b border-[#11305c] pb-3">
+        <div className="flex items-center gap-2.5">
+          <KeyRound className="h-5 w-5 text-brand-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-sky-50">
+              2FA Authenticator &amp; Step-Up PIN
+            </h2>
+            <p className="text-xs text-sky-300/70">
+              Personal SHA-256 terminal unlock PIN and RFC-6238 Authenticator App
+            </p>
+          </div>
+        </div>
+        <StatusText tone={profile?.totpEnabled ? "success" : "neutral"}>
+          {profile?.totpEnabled ? "2FA Enabled" : "2FA Optional"}
+        </StatusText>
       </div>
-    </form>
+
+      <form onSubmit={handleSavePin} className="flex flex-wrap items-end gap-3">
+        <div className="min-w-[200px] flex-1">
+          <Input
+            label={
+              profile?.pinHash
+                ? "Update Personal Step-Up / Lock PIN (4-8 digits)"
+                : "Set Personal Step-Up / Lock PIN (4-8 digits)"
+            }
+            type="password"
+            inputMode="numeric"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            placeholder="e.g. 2580"
+          />
+        </div>
+        <Button type="submit" variant="secondary" disabled={savingPin}>
+          <ShieldCheck className="h-4 w-4 text-brand-300" />
+          {savingPin ? "Saving..." : "Save Security PIN"}
+        </Button>
+      </form>
+      {pinMsg && <p className="text-xs text-brand-200">{pinMsg}</p>}
+
+      <div className="border-t border-[#14396b] pt-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-sky-200">
+            Google Authenticator / Authy TOTP Enrollment
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={totpBusy}
+            onClick={() => void startTotpSetup()}
+            className="text-xs"
+          >
+            <QrCode className="h-3.5 w-3.5 text-brand-300" />
+            {profile?.totpEnabled ? "Rotate 2FA Key" : "Generate 2FA QR"}
+          </Button>
+        </div>
+
+        {qrDataUrl && totpSecret && (
+          <div className="grid gap-4 rounded-lg border border-[#14396b] bg-[#04142b] p-4 sm:grid-cols-[180px_1fr]">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={qrDataUrl}
+              alt="TOTP Authenticator QR Code"
+              className="h-40 w-40 rounded-lg bg-white p-1.5"
+            />
+            <form onSubmit={verifyAndEnableTotp} className="space-y-3">
+              <p className="text-xs text-sky-200/85">
+                Scan QR code with Google Authenticator or enter secret manually:
+              </p>
+              <p className="break-all rounded bg-[#071a36] px-2.5 py-1.5 font-mono text-xs text-brand-200">
+                {totpSecret}
+              </p>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <Input
+                    label="6-Digit Verification Code"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="123456"
+                    required
+                  />
+                </div>
+                <Button type="submit" disabled={totpBusy}>
+                  Verify &amp; Enable
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {totpMsg && <p className="text-xs text-sky-200/85">{totpMsg}</p>}
+      </div>
+    </Card>
   );
 }
 
@@ -160,96 +545,159 @@ function SettingsView() {
     settings,
     connectionStatus,
     connectionDetail,
+    queuedSales,
+    queuedSalesCount,
+    syncOfflineSales,
     refreshConnection,
     savePharmacySettings,
   } = usePharmacy();
+  const [syncing, setSyncing] = useState(false);
 
   async function onSaveSettings(next: PharmacySettings) {
     if (!isAuthorized) return;
     await savePharmacySettings(next);
   }
 
+  async function handleSyncQueue() {
+    setSyncing(true);
+    try {
+      await syncOfflineSales();
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   return (
     <>
       <PageHeader
-        title="Global System Settings"
-        subtitle="Configure Ravana Tech pharmacy branding, currency, and clinical stock thresholds"
+        title="Global System & Security Settings"
+        subtitle="Configure Ravana Tech pharmacy branding, zero-trust security policies, 2FA, webhooks, and offline queue"
       />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
-        <Card className="p-6">
-          <SettingsForm
-            key={JSON.stringify(settings)}
-            initialSettings={settings}
-            isDemo={isDemo}
-            onSaveSettings={onSaveSettings}
-          />
-        </Card>
+        <div className="space-y-6">
+          <Card className="p-6">
+            <SettingsForm
+              key={JSON.stringify(settings)}
+              initialSettings={settings}
+              isDemo={isDemo}
+              onSaveSettings={onSaveSettings}
+            />
+          </Card>
 
-        <Card className="h-fit space-y-4 p-5">
-          <div className="flex items-center gap-2.5 border-b border-[#11305c] pb-3">
-            <Database className="h-5 w-5 text-brand-400" />
-            <div>
-              <h2 className="text-sm font-semibold text-sky-50">
-                Cloud Infrastructure
-              </h2>
-              <p className="text-xs text-sky-300/70">Zero-Cost Cloud Run + Firestore</p>
-            </div>
-          </div>
+          <SecurityPinAndTotpPanel />
+        </div>
 
-          <dl className="space-y-2.5 text-xs">
-            <div className="flex justify-between gap-2">
-              <dt className="text-sky-300/70">Firebase Project</dt>
-              <dd className="font-mono font-medium text-sky-50">
-                {FIREBASE_PROJECT_ID}
-              </dd>
+        <div className="space-y-6">
+          <Card className="h-fit space-y-4 p-5">
+            <div className="flex items-center gap-2.5 border-b border-[#11305c] pb-3">
+              <Database className="h-5 w-5 text-brand-400" />
+              <div>
+                <h2 className="text-sm font-semibold text-sky-50">
+                  Cloud Infrastructure
+                </h2>
+                <p className="text-xs text-sky-300/70">Zero-Cost Cloud Run + Firestore</p>
+              </div>
             </div>
-            <div className="flex justify-between gap-2">
-              <dt className="text-sky-300/70">Firestore Database</dt>
-              <dd className="font-mono font-medium text-sky-50">
-                {FIREBASE_DATABASE_ID}
-              </dd>
+
+            <dl className="space-y-2.5 text-xs">
+              <div className="flex justify-between gap-2">
+                <dt className="text-sky-300/70">Firebase Project</dt>
+                <dd className="font-mono font-medium text-sky-50">
+                  {FIREBASE_PROJECT_ID}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-sky-300/70">Firestore Database</dt>
+                <dd className="font-mono font-medium text-sky-50">
+                  {FIREBASE_DATABASE_ID}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-sky-300/70">Hosting Target</dt>
+                <dd className="font-mono font-medium text-sky-50">
+                  raone-suwa-seva.web.app
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <dt className="text-sky-300/70">Live Status</dt>
+                <dd>
+                  <StatusText
+                    tone={
+                      connectionStatus === "connected"
+                        ? "success"
+                        : connectionStatus === "checking"
+                          ? "neutral"
+                          : "danger"
+                    }
+                  >
+                    {connectionStatus}
+                  </StatusText>
+                </dd>
+              </div>
+            </dl>
+
+            {connectionDetail && (
+              <p className="break-words rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 font-mono text-[11px] text-sky-200/80">
+                {connectionDetail}
+              </p>
+            )}
+
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              onClick={() => void refreshConnection()}
+            >
+              <RefreshCw className="h-4 w-4" />
+              Re-check Database Health
+            </Button>
+          </Card>
+
+          <Card className="h-fit space-y-3 p-5">
+            <div className="flex items-center justify-between border-b border-[#11305c] pb-3">
+              <div className="flex items-center gap-2">
+                <WifiOff className="h-4 w-4 text-brand-400" />
+                <h2 className="text-sm font-semibold text-sky-50">
+                  Offline POS Sync Queue
+                </h2>
+              </div>
+              <span className="font-mono text-xs font-semibold text-brand-200 tabular-nums">
+                {queuedSalesCount}
+              </span>
             </div>
-            <div className="flex justify-between gap-2">
-              <dt className="text-sky-300/70">Hosting Target</dt>
-              <dd className="font-mono font-medium text-sky-50">
-                raone-suwa-seva.web.app
-              </dd>
-            </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <dt className="text-sky-300/70">Live Status</dt>
-              <dd>
-                <StatusText
-                  tone={
-                    connectionStatus === "connected"
-                      ? "success"
-                      : connectionStatus === "checking"
-                        ? "neutral"
-                        : "danger"
-                  }
+
+            {queuedSales.length === 0 ? (
+              <p className="text-xs text-sky-300/70">
+                All POS transactions are synced. IndexedDB offline queue is empty.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {queuedSales.map((q) => (
+                  <div
+                    key={q.localId}
+                    className="rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 text-xs"
+                  >
+                    <p className="font-mono text-amber-200">{q.localId}</p>
+                    <p className="text-sky-300/75">
+                      {q.items.length} item(s) · {new Date(q.queuedAtIso).toLocaleString()}
+                    </p>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  disabled={syncing}
+                  onClick={() => void handleSyncQueue()}
                 >
-                  {connectionStatus}
-                </StatusText>
-              </dd>
-            </div>
-          </dl>
-
-          {connectionDetail && (
-            <p className="rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 font-mono text-[11px] text-sky-200/80 break-words">
-              {connectionDetail}
-            </p>
-          )}
-
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            onClick={() => void refreshConnection()}
-          >
-            <RefreshCw className="h-4 w-4" />
-            Re-check Database Health
-          </Button>
-        </Card>
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+                  {syncing ? "Syncing..." : "Sync Offline Queue Now"}
+                </Button>
+              </div>
+            )}
+          </Card>
+        </div>
       </div>
     </>
   );

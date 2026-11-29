@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Activity, FileSpreadsheet, Search, ShieldCheck, Users } from "lucide-react";
+import {
+  Activity,
+  FileSpreadsheet,
+  Link2,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
 import {
@@ -9,6 +17,7 @@ import {
   formatChangesInline,
   parseChanges,
 } from "@/lib/audit-diff";
+import { verifyAuditChain } from "@/lib/crypto-audit";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import {
   Button,
@@ -25,11 +34,18 @@ import {
 const ACTION_FILTERS = [
   "ALL",
   "SALE",
+  "RETURN",
+  "CONTROLLED",
   "STOCK",
+  "PO",
+  "TRANSFER",
+  "SHIFT",
   "DRUG",
   "SUPPLIER",
   "DEBTOR",
   "STAFF",
+  "SESSION",
+  "BRANCH",
   "SETTINGS",
   "CSV",
   "USER",
@@ -90,6 +106,8 @@ function AuditView() {
     }
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [auditEvents]);
+
+  const chainCheck = useMemo(() => verifyAuditChain(auditEvents), [auditEvents]);
 
   const stats = useMemo(() => {
     const startOfToday = new Date();
@@ -191,6 +209,38 @@ function AuditView() {
           </Button>
         }
       />
+
+      <Card
+        className={`mb-4 p-4 ${
+          chainCheck.intact
+            ? "border-emerald-400/35 bg-emerald-500/10"
+            : "border-rose-400/50 bg-rose-500/15"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {chainCheck.intact ? (
+              <Link2 className="h-5 w-5 shrink-0 text-emerald-300" />
+            ) : (
+              <ShieldAlert className="h-5 w-5 shrink-0 text-rose-300" />
+            )}
+            <div className="text-xs">
+              <p className="font-semibold text-white">
+                {chainCheck.intact
+                  ? `SHA-256 Tamper-Evident Chain Integrity Verified (${chainCheck.validLinks}/${chainCheck.chainedEvents} linked events)`
+                  : `Audit Chain Tampering Detected (${chainCheck.brokenIds.length} broken link(s))`}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] text-sky-200/80">
+                Chain Head Digest:{" "}
+                {chainCheck.headHash ? chainCheck.headHash.slice(0, 24) + "..." : "Genesis"}
+              </p>
+            </div>
+          </div>
+          <StatusText tone={chainCheck.intact ? "success" : "danger"}>
+            {chainCheck.intact ? "Cryptographic Chain Intact" : "Tamper Alert"}
+          </StatusText>
+        </div>
+      </Card>
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-4">
@@ -308,6 +358,11 @@ function AuditView() {
                     </Td>
                     <Td>
                       <p className="text-xs text-sky-100/90">{ev.description}</p>
+                      {ev.entryHash && (
+                        <p className="mt-1 font-mono text-[10px] text-sky-400/70">
+                          SHA-256: {ev.entryHash.slice(0, 16)}...
+                        </p>
+                      )}
                       {diffs.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
                           {diffs.map((c, idx) => (

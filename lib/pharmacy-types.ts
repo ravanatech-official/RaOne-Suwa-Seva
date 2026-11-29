@@ -1,5 +1,17 @@
 export type UserRole = "MANAGER" | "PHARMACIST";
-export type PaymentMethod = "CASH" | "CARD" | "DIGITAL";
+export type PaymentMethod = "CASH" | "CARD" | "DIGITAL" | "INSURANCE";
+export type ScheduleClass = "OTC" | "PRESCRIPTION" | "CONTROLLED_S2" | "NARCOTIC_S3";
+export type PurchaseOrderStatus = "DRAFT" | "ORDERED" | "RECEIVED" | "CANCELLED";
+export type ShiftStatus = "OPEN" | "CLOSED" | "APPROVED";
+export type TransferStatus = "PENDING" | "COMPLETED" | "CANCELLED";
+export type AiProposalType =
+  | "PO_DRAFT"
+  | "EXPIRY_RESCUE"
+  | "BRANCH_TRANSFER"
+  | "ANOMALY_ALERT"
+  | "MORNING_BRIEFING";
+export type AiProposalStatus = "PENDING" | "APPROVED" | "DISMISSED";
+export type AiLanguage = "en" | "si" | "ta";
 
 // Synchronized verbatim with firebase-blueprint.json & firestore.rules limits
 export const FIELD_LIMITS = {
@@ -30,6 +42,17 @@ export const FIELD_LIMITS = {
   appNameMax: 80,
   currencyMax: 8,
   branchNameMax: 120,
+  hashMax: 64,
+  webhookUrlMax: 240,
+  pinHashMax: 128,
+  regNoMax: 64,
+  notesMax: 300,
+  policyNoMax: 64,
+  providerNameMax: 100,
+  deviceLabelMax: 120,
+  proposalTitleMax: 160,
+  proposalSummaryMax: 800,
+  payloadJsonMax: 3500,
 } as const;
 
 export const BOOTSTRAP_OWNERS = [
@@ -44,6 +67,7 @@ export const DRUG_CATEGORIES = [
   "Diabetes & Endocrine",
   "Gastrointestinal",
   "Respiratory",
+  "Psychiatric & Controlled",
   "Vitamins & Supplements",
   "Dermatology",
   "OTC & First Aid",
@@ -62,6 +86,13 @@ export const DRUG_FORMS = [
   "Device",
 ] as const;
 
+export const SCHEDULE_CLASSES: { value: ScheduleClass; label: string }[] = [
+  { value: "OTC", label: "OTC / General" },
+  { value: "PRESCRIPTION", label: "Schedule I (Prescription)" },
+  { value: "CONTROLLED_S2", label: "Schedule II (Controlled)" },
+  { value: "NARCOTIC_S3", label: "Schedule III (Narcotic)" },
+];
+
 export const DEFAULT_SETTINGS: PharmacySettings = {
   companyName: "Ravana Tech",
   appName: "RaOne Suwa Seva",
@@ -69,6 +100,11 @@ export const DEFAULT_SETTINGS: PharmacySettings = {
   branchName: "Global Flagship Pharmacy",
   lowStockThreshold: 10,
   expiryAlertDays: 30,
+  idleTimeoutMinutes: 15,
+  maxDiscountPct: 25,
+  requireStepUpForSensitive: false,
+  webhookUrl: "",
+  loyaltyEarnRate: 1,
 };
 
 export interface UserProfile {
@@ -80,6 +116,8 @@ export interface UserProfile {
   role: UserRole;
   phone?: string;
   active: boolean;
+  totpEnabled?: boolean;
+  pinHash?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -106,6 +144,8 @@ export interface DrugRecord {
   unit: string;
   price: number; // integer cents
   reorderLevel: number;
+  isControlled?: boolean;
+  scheduleClass?: ScheduleClass;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
@@ -118,6 +158,7 @@ export interface StockBatchRecord {
   supplierId: string;
   supplierName: string;
   batchNo?: string;
+  branchId?: string;
   quantity: number;
   remaining: number;
   buyingPrice: number; // integer cents
@@ -154,6 +195,13 @@ export interface SaleRecord {
   balance: number;
   paymentMethod: PaymentMethod;
   customerName?: string;
+  branchId?: string;
+  loyaltyPhone?: string;
+  loyaltyPointsEarned?: number;
+  loyaltyPointsRedeemed?: number;
+  insuranceProvider?: string;
+  insurancePolicyNo?: string;
+  insuranceClaimCents?: number;
   itemCount: number;
   soldBy: string;
   soldByName: string;
@@ -186,6 +234,8 @@ export interface AuditEventRecord {
   entity?: string;
   target?: string;
   changes?: string;
+  prevHash?: string;
+  entryHash?: string;
   createdAt: Date;
 }
 
@@ -196,4 +246,153 @@ export interface PharmacySettings {
   branchName: string;
   lowStockThreshold: number;
   expiryAlertDays: number;
+  idleTimeoutMinutes?: number;
+  maxDiscountPct?: number;
+  requireStepUpForSensitive?: boolean;
+  webhookUrl?: string;
+  loyaltyEarnRate?: number;
+}
+
+export interface BranchRecord {
+  id: string;
+  code: string;
+  name: string;
+  city?: string;
+  phone?: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StockTransferRecord {
+  id: string;
+  fromBranchId: string;
+  fromBranchName: string;
+  toBranchId: string;
+  toBranchName: string;
+  drugId: string;
+  drugName: string;
+  quantity: number;
+  status: TransferStatus;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface PurchaseOrderItem {
+  drugId: string;
+  drugName: string;
+  unit: string;
+  orderedQty: number;
+  unitCostCents: number;
+}
+
+export interface PurchaseOrderRecord {
+  id: string;
+  poNumber: string;
+  supplierId: string;
+  supplierName: string;
+  status: PurchaseOrderStatus;
+  itemsCount: number;
+  totalCostCents: number;
+  itemsSummary: string;
+  notes?: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ControlledRegisterRecord {
+  id: string;
+  saleSerial: string;
+  drugId: string;
+  drugName: string;
+  scheduleClass: ScheduleClass;
+  quantity: number;
+  unit: string;
+  patientName: string;
+  patientIdNo: string;
+  doctorRegNo: string;
+  prescriptionRef: string;
+  dispensedBy: string;
+  dispensedByName: string;
+  createdAt: Date;
+}
+
+export interface ReturnRecord {
+  id: string;
+  creditNoteNo: string;
+  saleId: string;
+  saleSerial: string;
+  drugId: string;
+  drugName: string;
+  quantity: number;
+  refundCents: number;
+  restocked: boolean;
+  reason: string;
+  processedBy: string;
+  processedByName: string;
+  createdAt: Date;
+}
+
+export interface ShiftRecord {
+  id: string;
+  branchId?: string;
+  cashierUid: string;
+  cashierName: string;
+  openingFloatCents: number;
+  expectedCashCents: number;
+  actualCashCents?: number;
+  varianceCents?: number;
+  status: ShiftStatus;
+  notes?: string;
+  managerApprovedBy?: string;
+  openedAt: Date;
+  closedAt?: Date | null;
+}
+
+export interface LoyaltyCustomerRecord {
+  id: string;
+  phone: string;
+  name: string;
+  points: number;
+  lifetimeSpendCents: number;
+  visits: number;
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SessionRecord {
+  id: string;
+  uid: string;
+  userName: string;
+  email: string;
+  role: UserRole;
+  deviceLabel: string;
+  branchName: string;
+  revoked: boolean;
+  lastActiveAt: Date;
+  createdAt: Date;
+}
+
+export interface AiProposalRecord {
+  id: string;
+  proposalKey: string;
+  type: AiProposalType;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  title: string;
+  summary: string;
+  recommendedAction: string;
+  payloadJson: string;
+  status: AiProposalStatus;
+  createdBy: string;
+  createdByName: string;
+  reviewedByName?: string;
+  createdAt: Date;
+  updatedAt: Date;
 }

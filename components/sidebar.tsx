@@ -6,13 +6,18 @@ import { useState } from "react";
 import {
   Activity,
   BarChart3,
+  Bot,
   Boxes,
+  Building2,
+  ClipboardList,
   CreditCard,
   History,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Pill,
+  Scale,
   Settings,
   ShieldPlus,
   ShoppingBag,
@@ -22,6 +27,7 @@ import {
 } from "lucide-react";
 import { clsx } from "@/lib/clsx";
 import { usePharmacy } from "./firebase-provider";
+import { OfflineIndicator, PWAInstallButton } from "./pwa-controls";
 
 type NavItem = {
   href: string;
@@ -36,7 +42,10 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
       { href: "/pos", label: "Point of Sale", icon: ShoppingBag },
+      { href: "/assistant", label: "J.A.R.V.I.S & Agent", icon: Bot },
       { href: "/debtors", label: "Debtors", icon: CreditCard },
+      { href: "/compliance", label: "Returns & Narcotics", icon: Scale },
+      { href: "/operations", label: "Shifts & Branches", icon: Building2 },
     ],
   },
   {
@@ -44,6 +53,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/drugs", label: "Drugs Catalog", icon: Pill },
       { href: "/stock", label: "Stock & FEFO", icon: Boxes },
+      { href: "/orders", label: "Purchase Orders", icon: ClipboardList, managerOnly: true },
       { href: "/suppliers", label: "Suppliers", icon: Truck, managerOnly: true },
     ],
   },
@@ -67,9 +77,19 @@ export function Sidebar() {
     isDemo,
     isManager,
     settings,
+    branches,
+    activeBranchId,
+    setActiveBranchId,
+    aiProposals,
+    setJarvisOpen,
     unreadAuditCount,
+    lockTerminal,
     logout,
   } = usePharmacy();
+
+  const pendingProposalsCount = aiProposals.filter(
+    (p) => p.status === "PENDING",
+  ).length;
 
   const fullName = profile
     ? `${profile.firstName} ${profile.lastName}`
@@ -124,11 +144,28 @@ export function Sidebar() {
             </div>
           </div>
           <div className="mt-2 flex items-center gap-1.5 text-[11px] text-sky-300/70">
-            <Activity className="h-3 w-3 text-brand-400" />
+            <Activity className="h-3 w-3 shrink-0 text-brand-400" />
             <span className="truncate">
               {isDemo ? "Demo Sandbox · Isolated" : settings.branchName}
             </span>
           </div>
+          {branches.length > 0 && (
+            <div className="mt-2">
+              <select
+                aria-label="Active pharmacy branch"
+                value={activeBranchId}
+                onChange={(e) => setActiveBranchId(e.target.value)}
+                className="w-full rounded-md border border-[#1a4885] bg-[#051836] px-2 py-1 text-[11px] font-medium text-sky-100 outline-none focus:border-brand-400"
+              >
+                <option value="ALL">All Branches ({branches.length})</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} · {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Navigation */}
@@ -151,6 +188,8 @@ export function Sidebar() {
                       pathname.startsWith(item.href + "/");
                     const showUnread =
                       item.href === "/audit" && isManager && unreadAuditCount > 0;
+                    const showAgentPending =
+                      item.href === "/assistant" && isManager && pendingProposalsCount > 0;
                     return (
                       <Link
                         key={item.href}
@@ -177,6 +216,11 @@ export function Sidebar() {
                             {unreadAuditCount > 99 ? "99+" : unreadAuditCount}
                           </span>
                         )}
+                        {showAgentPending && (
+                          <span className="font-mono text-[11px] font-semibold text-brand-300 tabular-nums">
+                            {pendingProposalsCount}
+                          </span>
+                        )}
                       </Link>
                     );
                   })}
@@ -186,9 +230,26 @@ export function Sidebar() {
           })}
         </nav>
 
-        {/* User Profile & Sign Out */}
-        <div className="border-t border-[#11305c] px-3 py-2.5">
-          <div className="mb-1 flex items-center gap-3 rounded-lg px-2 py-1.5">
+        {/* Sync, PWA Install, J.A.R.V.I.S, User Profile, Lock & Sign Out */}
+        <div className="space-y-2 border-t border-[#11305c] px-3 py-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setJarvisOpen(true);
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-brand-400/40 bg-brand-600/20 px-3 py-1.5 text-xs font-medium text-sky-50 transition hover:bg-brand-600/35 whitespace-nowrap"
+          >
+            <span className="flex items-center gap-2">
+              <Bot className="h-3.5 w-3.5 shrink-0 text-brand-300" />
+              Ask J.A.R.V.I.S
+            </span>
+            <span className="font-mono text-[10px] text-sky-300/75">Ctrl+K</span>
+          </button>
+          <OfflineIndicator />
+          <PWAInstallButton compact />
+
+          <div className="flex items-center gap-3 rounded-lg px-2 py-1">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-brand-400/40 bg-brand-700 text-xs font-semibold text-white">
               {initials || "RS"}
             </div>
@@ -203,14 +264,25 @@ export function Sidebar() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-sm font-medium text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
-          >
-            <LogOut className="h-4 w-4 shrink-0" />
-            {isDemo ? "Exit Demo" : "Sign out"}
-          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={lockTerminal}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#1a4885] bg-[#061c3d] px-2.5 py-1.5 text-xs font-medium text-sky-200 transition hover:bg-[#0b254b] hover:text-white"
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0 text-brand-300" />
+              Lock
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
+            >
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
+              {isDemo ? "Exit Demo" : "Sign out"}
+            </button>
+          </div>
         </div>
       </aside>
     </>

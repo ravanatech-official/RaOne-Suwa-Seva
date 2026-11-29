@@ -24,33 +24,48 @@ import {
   FieldChange,
   serializeChanges,
 } from "./audit-diff";
+import {
+  computeAuditEntryHashSync,
+  GENESIS_AUDIT_HASH,
+} from "./crypto-audit";
 import { allocateFEFO } from "./fefo";
-import { db, handleFirestoreError, OperationType } from "./firebase";
+import { auth, db, handleFirestoreError, OperationType } from "./firebase";
 import { fromCents } from "./money";
 import {
+  AiProposalRecord,
+  AiProposalStatus,
   BOOTSTRAP_OWNERS,
+  BranchRecord,
   DEFAULT_SETTINGS,
   DrugRecord,
   DrugWithLiveStock,
   FIELD_LIMITS,
   PaymentMethod,
   PharmacySettings,
+  PurchaseOrderRecord,
+  PurchaseOrderStatus,
   SaleItemRecord,
   SaleRecord,
+  ScheduleClass,
+  ShiftRecord,
   StockBatchRecord,
+  StockTransferRecord,
   SupplierRecord,
   UserProfile,
   UserRole,
 } from "./pharmacy-types";
+import type { GeneratedProposalDraft } from "./agent-engine";
+
+export const DEFAULT_MAIN_BRANCH_ID = "branch_main";
 
 function clamp(str: string | undefined, max: number): string {
   return (str ?? "").trim().slice(0, max);
 }
 
-function makeSerial(): string {
+function makeSerial(prefix = "RSS"): string {
   const t = Date.now().toString(36).toUpperCase();
   const r = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `RSS-${t}-${r}`.slice(0, FIELD_LIMITS.serialMax);
+  return `${prefix}-${t}-${r}`.slice(0, FIELD_LIMITS.serialMax);
 }
 
 function newId(prefix: string): string {
@@ -59,6 +74,11 @@ function newId(prefix: string): string {
       ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
       : Math.random().toString(36).slice(2, 14);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+function safeDocId(raw: string, prefix: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "");
+  return `${prefix}_${cleaned || "id"}`.slice(0, FIELD_LIMITS.idMax);
 }
 
 const fmtCents = (v: unknown) =>
@@ -73,6 +93,8 @@ const DRUG_AUDIT_FIELDS = [
   "unit",
   "price",
   "reorderLevel",
+  "isControlled",
+  "scheduleClass",
 ] as const;
 
 const DRUG_FORMATTERS = { price: fmtCents };
@@ -101,7 +123,38 @@ const SETTINGS_AUDIT_FIELDS = [
   "branchName",
   "lowStockThreshold",
   "expiryAlertDays",
+  "idleTimeoutMinutes",
+  "maxDiscountPct",
+  "requireStepUpForSensitive",
+  "webhookUrl",
+  "loyaltyEarnRate",
 ] as const;
+
+const CRITICAL_WEBHOOK_ACTIONS = new Set([
+  "DRUG_DELETE",
+  "SUPPLIER_DELETE",
+  "STOCK_DELETE",
+  "STAFF_UPDATE",
+  "SETTINGS_UPDATE",
+  "SESSION_REVOKE",
+  "SHIFT_APPROVE",
+  "SALE_RETURN",
+  "CONTROLLED_DISPENSE",
+  "PO_GRN_RECEIVE",
+]);
+
+let cachedHeadHash = GENESIS_AUDIT_HASH;
+let configuredWebhookUrl = "";
+
+export function setAuditChainHeadHash(hash?: string | null): void {
+  if (hash && /^[0-9a-f]{64}$/i.test(hash)) {
+    cachedHeadHash = hash;
+  }
+}
+
+export function setConfiguredWebhookUrl(url?: string): void {
+  configuredWebhookUrl = (url ?? "").trim();
+}
 
 export function isBootstrapEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -128,6 +181,8 @@ export async function ensureUserProfile(params: {
         role: d.role,
         phone: d.phone,
         active: d.active,
+        totpEnabled: Boolean(d.totpEnabled),
+        pinHash: d.pinHash,
         createdAt: d.createdAt instanceof Timestamp ? d.createdAt.toDate() : new Date(),
         updatedAt: d.updatedAt instanceof Timestamp ? d.updatedAt.toDate() : new Date(),
       };
@@ -182,25 +237,67 @@ export async function appendAuditEvent(
     entity?: string;
     target?: string;
     changes?: FieldChange[];
+    prevHash?: string;
+    webhookUrl?: string;
   },
 ): Promise<void> {
   const id = newId("evt");
   const path = `auditEvents/${id}`;
   try {
+    const cleanAction = clamp(action, FIELD_LIMITS.actionMax);
+    const cleanDesc = clamp(description, FIELD_LIMITS.descriptionMax);
+    const cleanName = clamp(actor.name || "Staff", 120);
     const entity = meta?.entity ? clamp(meta.entity, FIELD_LIMITS.entityMax) : "";
     const target = meta?.target ? clamp(meta.target, FIELD_LIMITS.targetMax) : "";
     const serialized = meta?.changes ? serializeChanges(meta.changes) : undefined;
+    const prevHash = clamp(meta?.prevHash || cachedHeadHash || GENESIS_AUDIT_HASH, FIELD_LIMITS.hashMax);
+    const entryHash = computeAuditEntryHashSync(prevHash, {
+      userId: actor.uid,
+      action: cleanAction,
+      description: cleanDesc,
+      entity: entity || undefined,
+      target: target || undefined,
+      changes: serialized,
+    });
 
     await setDoc(doc(db, "auditEvents", id), {
       userId: actor.uid,
-      userName: clamp(actor.name || "Staff", 120),
-      action: clamp(action, FIELD_LIMITS.actionMax),
-      description: clamp(description, FIELD_LIMITS.descriptionMax),
+      userName: cleanName,
+      action: cleanAction,
+      description: cleanDesc,
       ...(entity ? { entity } : {}),
       ...(target ? { target } : {}),
       ...(serialized ? { changes: serialized } : {}),
+      prevHash,
+      entryHash,
       createdAt: serverTimestamp(),
     });
+    cachedHeadHash = entryHash;
+
+    const hookTarget = (meta?.webhookUrl ?? configuredWebhookUrl).trim();
+    if (hookTarget && CRITICAL_WEBHOOK_ACTIONS.has(cleanAction) && auth.currentUser) {
+      auth.currentUser
+        .getIdToken()
+        .then((idToken) =>
+          fetch("/api/alerts/webhook", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              webhookUrl: hookTarget,
+              action: cleanAction,
+              actorName: cleanName,
+              description: cleanDesc,
+              target: target || undefined,
+            }),
+          }),
+        )
+        .catch(() => {
+          // Non-blocking SIEM webhook dispatch
+        });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -209,8 +306,11 @@ export async function appendAuditEvent(
 export function computeDrugsWithLiveStock(
   drugs: DrugRecord[],
   stocks: StockBatchRecord[],
+  branchFilterId?: string,
 ): DrugWithLiveStock[] {
   const now = Date.now();
+  const filterActive =
+    branchFilterId && branchFilterId !== "ALL" && branchFilterId.trim() !== "";
   return drugs.map((d) => {
     let available = 0;
     let expiredQty = 0;
@@ -218,6 +318,10 @@ export function computeDrugsWithLiveStock(
     let nearestExpiry: Date | null = null;
     for (const s of stocks) {
       if (s.drugId !== d.id || s.remaining <= 0) continue;
+      if (filterActive) {
+        const effBranch = s.branchId || DEFAULT_MAIN_BRANCH_ID;
+        if (effBranch !== branchFilterId) continue;
+      }
       if (s.quarantined) {
         quarantinedQty += s.remaining;
         continue;
@@ -254,11 +358,21 @@ export async function saveDrug(
     unit: string;
     priceCents: number;
     reorderLevel: number;
+    isControlled?: boolean;
+    scheduleClass?: ScheduleClass;
   },
 ): Promise<void> {
   const id = input.id || newId("drug");
   const path = `drugs/${id}`;
   try {
+    const scheduleClass: ScheduleClass =
+      input.scheduleClass || (input.isControlled ? "CONTROLLED_S2" : "OTC");
+    const isControlled = Boolean(
+      input.isControlled ||
+        scheduleClass === "CONTROLLED_S2" ||
+        scheduleClass === "NARCOTIC_S3",
+    );
+
     const base = {
       name: clamp(input.name, FIELD_LIMITS.drugNameMax),
       ...(input.genericName?.trim()
@@ -274,6 +388,8 @@ export async function saveDrug(
       unit: clamp(input.unit, FIELD_LIMITS.unitMax),
       price: Math.max(0, Math.round(input.priceCents)),
       reorderLevel: Math.max(0, Math.round(input.reorderLevel)),
+      isControlled,
+      scheduleClass,
       updatedAt: serverTimestamp(),
     };
 
@@ -434,6 +550,7 @@ export async function receiveStockBatch(
     drug: DrugRecord;
     supplier: SupplierRecord;
     batchNo?: string;
+    branchId?: string;
     quantity: number;
     buyingPriceCents: number;
     sellingPriceCents: number;
@@ -448,6 +565,9 @@ export async function receiveStockBatch(
     const qty = Math.round(input.quantity);
     const buy = Math.max(0, Math.round(input.buyingPriceCents));
     const sell = Math.max(1, Math.round(input.sellingPriceCents));
+    const branchId = input.branchId?.trim() && input.branchId !== "ALL"
+      ? clamp(input.branchId, FIELD_LIMITS.idMax)
+      : undefined;
 
     batch.set(doc(db, "stocks", id), {
       drugId: input.drug.id,
@@ -457,6 +577,7 @@ export async function receiveStockBatch(
       ...(input.batchNo?.trim()
         ? { batchNo: clamp(input.batchNo, FIELD_LIMITS.batchNoMax) }
         : {}),
+      ...(branchId ? { branchId } : {}),
       quantity: qty,
       remaining: qty,
       buyingPrice: buy,
@@ -553,24 +674,41 @@ export async function removeStockBatch(
   }
 }
 
+export interface ControlledComplianceInput {
+  patientName: string;
+  patientIdNo: string;
+  doctorRegNo: string;
+  prescriptionRef: string;
+}
+
+export interface PosSaleInput {
+  items: { drugId: string; qty: number }[];
+  paidCents: number;
+  discountCents: number;
+  paymentMethod: PaymentMethod;
+  customerName?: string;
+  branchId?: string;
+  loyaltyPhone?: string;
+  loyaltyPointsRedeemed?: number;
+  loyaltyEarnRate?: number;
+  insuranceProvider?: string;
+  insurancePolicyNo?: string;
+  insuranceClaimCents?: number;
+  controlledCompliance?: ControlledComplianceInput;
+  recordShortfallAsDebtor?: {
+    name: string;
+    phone: string;
+    dueDate?: Date | null;
+  };
+}
+
 // --- Atomic FEFO Point-of-Sale Transaction ---
 export async function completePosSale(
   actor: { uid: string; name: string },
-  input: {
-    items: { drugId: string; qty: number }[];
-    paidCents: number;
-    discountCents: number;
-    paymentMethod: PaymentMethod;
-    customerName?: string;
-    recordShortfallAsDebtor?: {
-      name: string;
-      phone: string;
-      dueDate?: Date | null;
-    };
-  },
+  input: PosSaleInput,
 ): Promise<SaleRecord> {
   const saleId = newId("sale");
-  const serial = makeSerial();
+  const serial = makeSerial("RSS");
   const path = `sales/${saleId}`;
 
   const merged = new Map<string, number>();
@@ -595,13 +733,27 @@ export async function completePosSale(
       );
     }
 
+    const cleanLoyaltyPhone = clamp(input.loyaltyPhone, FIELD_LIMITS.phoneMax);
+    const loyaltyDocId = cleanLoyaltyPhone ? safeDocId(cleanLoyaltyPhone, "cust") : null;
+    const cleanBranchId =
+      input.branchId && input.branchId !== "ALL"
+        ? clamp(input.branchId, FIELD_LIMITS.idMax)
+        : undefined;
+
     const receiptItems: SaleItemRecord[] = [];
     const batchDiffNotes: FieldChange[] = [];
+    const controlledItems: { drug: DrugRecord; qty: number }[] = [];
     let total = 0;
+    let earnedPoints = 0;
 
     await runTransaction(db, async (tx) => {
       const now = Date.now();
       const batchAllocations: { stockId: string; newRemaining: number }[] = [];
+
+      // READ PHASE
+      const loyaltySnap = loyaltyDocId
+        ? await tx.get(doc(db, "loyaltyCustomers", loyaltyDocId))
+        : null;
 
       for (const drugId of drugIds) {
         const drugSnap = await tx.get(doc(db, "drugs", drugId));
@@ -617,6 +769,8 @@ export async function completePosSale(
           unit: dData.unit,
           price: dData.price,
           reorderLevel: dData.reorderLevel ?? 10,
+          isControlled: Boolean(dData.isControlled),
+          scheduleClass: dData.scheduleClass,
           createdBy: dData.createdBy,
           createdAt: dData.createdAt instanceof Timestamp ? dData.createdAt.toDate() : new Date(),
           updatedAt: dData.updatedAt instanceof Timestamp ? dData.updatedAt.toDate() : new Date(),
@@ -629,6 +783,10 @@ export async function completePosSale(
           const sSnap = await tx.get(doc(db, "stocks", sid));
           if (!sSnap.exists()) continue;
           const s = sSnap.data();
+          if (cleanBranchId) {
+            const effBranch = (s.branchId as string | undefined) || DEFAULT_MAIN_BRANCH_ID;
+            if (effBranch !== cleanBranchId) continue;
+          }
           const exp = s.expiryDate instanceof Timestamp ? s.expiryDate.toDate() : new Date(0);
           if (!s.quarantined && s.remaining > 0 && exp.getTime() > now) {
             liveBatches.push({ id: sid, remaining: s.remaining, expiryDate: exp });
@@ -647,8 +805,15 @@ export async function completePosSale(
           });
         }
 
-        const lineTotal = drug.price * qty;
-        total += lineTotal;
+        if (
+          drug.isControlled ||
+          drug.scheduleClass === "CONTROLLED_S2" ||
+          drug.scheduleClass === "NARCOTIC_S3"
+        ) {
+          controlledItems.push({ drug, qty });
+        }
+
+        total += drug.price * qty;
         receiptItems.push({
           id: newId("si"),
           drugId: drug.id,
@@ -662,9 +827,17 @@ export async function completePosSale(
       if (input.discountCents > total) {
         throw new Error("Discount cannot exceed the sale total.");
       }
+      if (controlledItems.length > 0 && !input.controlledCompliance) {
+        throw new Error("Controlled / Schedule II-III compliance details are required before dispensing.");
+      }
 
+      const redeemedPoints = Math.max(0, Math.round(input.loyaltyPointsRedeemed ?? 0));
+      const earnRate = Math.max(0, Math.round(input.loyaltyEarnRate ?? 1));
+      const netSpend = Math.max(0, total - input.discountCents);
+      earnedPoints = cleanLoyaltyPhone ? Math.floor(netSpend / 100) * earnRate : 0;
       const balance = input.paidCents + input.discountCents - total;
 
+      // WRITE PHASE
       for (const upd of batchAllocations) {
         tx.update(doc(db, "stocks", upd.stockId), {
           remaining: upd.newRemaining,
@@ -682,6 +855,19 @@ export async function completePosSale(
         ...(input.customerName?.trim()
           ? { customerName: clamp(input.customerName, FIELD_LIMITS.customerNameMax) }
           : {}),
+        ...(cleanBranchId ? { branchId: cleanBranchId } : {}),
+        ...(cleanLoyaltyPhone ? { loyaltyPhone: cleanLoyaltyPhone } : {}),
+        ...(cleanLoyaltyPhone ? { loyaltyPointsEarned: earnedPoints } : {}),
+        ...(redeemedPoints > 0 ? { loyaltyPointsRedeemed: redeemedPoints } : {}),
+        ...(input.insuranceProvider?.trim()
+          ? { insuranceProvider: clamp(input.insuranceProvider, FIELD_LIMITS.providerNameMax) }
+          : {}),
+        ...(input.insurancePolicyNo?.trim()
+          ? { insurancePolicyNo: clamp(input.insurancePolicyNo, FIELD_LIMITS.policyNoMax) }
+          : {}),
+        ...(typeof input.insuranceClaimCents === "number" && input.insuranceClaimCents > 0
+          ? { insuranceClaimCents: Math.round(input.insuranceClaimCents) }
+          : {}),
         itemCount: receiptItems.length,
         soldBy: actor.uid,
         soldByName: clamp(actor.name || "Staff", 120),
@@ -696,6 +882,53 @@ export async function completePosSale(
           price: item.price,
           unit: item.unit,
         });
+      }
+
+      if (controlledItems.length > 0 && input.controlledCompliance) {
+        for (const c of controlledItems) {
+          const ctrlId = newId("ctrl");
+          tx.set(doc(db, "controlledRegister", ctrlId), {
+            saleSerial: serial,
+            drugId: c.drug.id,
+            drugName: c.drug.name,
+            scheduleClass: c.drug.scheduleClass || "CONTROLLED_S2",
+            quantity: c.qty,
+            unit: c.drug.unit,
+            patientName: clamp(input.controlledCompliance.patientName, FIELD_LIMITS.customerNameMax),
+            patientIdNo: clamp(input.controlledCompliance.patientIdNo, FIELD_LIMITS.regNoMax),
+            doctorRegNo: clamp(input.controlledCompliance.doctorRegNo, FIELD_LIMITS.regNoMax),
+            prescriptionRef: clamp(input.controlledCompliance.prescriptionRef, FIELD_LIMITS.regNoMax),
+            dispensedBy: actor.uid,
+            dispensedByName: clamp(actor.name || "Staff", 120),
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (loyaltyDocId && cleanLoyaltyPhone) {
+        if (loyaltySnap && loyaltySnap.exists()) {
+          const ld = loyaltySnap.data();
+          const currentPts = typeof ld.points === "number" ? ld.points : 0;
+          const nextPts = Math.max(0, currentPts - redeemedPoints + earnedPoints);
+          tx.update(doc(db, "loyaltyCustomers", loyaltyDocId), {
+            name: clamp(input.customerName || ld.name || "Loyalty Member", FIELD_LIMITS.customerNameMax),
+            points: nextPts,
+            lifetimeSpendCents: Math.min(1_000_000_000, (ld.lifetimeSpendCents ?? 0) + netSpend),
+            visits: (ld.visits ?? 0) + 1,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(doc(db, "loyaltyCustomers", loyaltyDocId), {
+            phone: cleanLoyaltyPhone,
+            name: clamp(input.customerName || "Loyalty Member", FIELD_LIMITS.customerNameMax),
+            points: Math.max(0, earnedPoints - redeemedPoints),
+            lifetimeSpendCents: Math.min(1_000_000_000, netSpend),
+            visits: 1,
+            createdBy: actor.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
 
       if (balance < 0 && input.recordShortfallAsDebtor && receiptItems[0]) {
@@ -727,8 +960,10 @@ export async function completePosSale(
 
     await appendAuditEvent(
       actor,
-      "SALE",
-      `Completed sale ${serial} (${receiptItems.length} item lines · total ${fmtCents(total)})`,
+      controlledItems.length > 0 ? "CONTROLLED_DISPENSE" : "SALE",
+      `Completed sale ${serial} (${receiptItems.length} item lines · total ${fmtCents(total)})${
+        controlledItems.length > 0 ? ` · Controlled Register logged (${controlledItems.length} Schedule item)` : ""
+      }`,
       {
         entity: "Sale",
         target: serial,
@@ -749,6 +984,13 @@ export async function completePosSale(
       balance: input.paidCents + input.discountCents - total,
       paymentMethod: input.paymentMethod,
       customerName: input.customerName?.trim() || undefined,
+      branchId: cleanBranchId,
+      loyaltyPhone: cleanLoyaltyPhone || undefined,
+      loyaltyPointsEarned: cleanLoyaltyPhone ? earnedPoints : undefined,
+      loyaltyPointsRedeemed: input.loyaltyPointsRedeemed || undefined,
+      insuranceProvider: input.insuranceProvider?.trim() || undefined,
+      insurancePolicyNo: input.insurancePolicyNo?.trim() || undefined,
+      insuranceClaimCents: input.insuranceClaimCents || undefined,
       itemCount: receiptItems.length,
       soldBy: actor.uid,
       soldByName: actor.name,
@@ -756,7 +998,14 @@ export async function completePosSale(
       items: receiptItems,
     };
   } catch (error) {
-    if (error instanceof Error && (error.message === "INSUFFICIENT_STOCK" || error.message.includes("price") || error.message.includes("Discount") || error.message.includes("longer exists"))) {
+    if (
+      error instanceof Error &&
+      (error.message === "INSUFFICIENT_STOCK" ||
+        error.message.includes("price") ||
+        error.message.includes("Discount") ||
+        error.message.includes("Controlled") ||
+        error.message.includes("longer exists"))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -780,6 +1029,89 @@ export async function fetchSaleItems(saleId: string): Promise<SaleItemRecord[]> 
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// --- Sales Returns & Credit Notes ---
+export async function processSaleReturn(
+  actor: { uid: string; name: string },
+  isManager: boolean,
+  input: {
+    sale: SaleRecord;
+    drugId: string;
+    drugName: string;
+    quantity: number;
+    refundCents: number;
+    restocked: boolean;
+    reason: string;
+    stocks: StockBatchRecord[];
+  },
+): Promise<void> {
+  if (input.restocked && !isManager) {
+    throw new Error("Manager approval is required to return sealed stock back onto shelves. Uncheck Restock to log a damaged quarantine return.");
+  }
+  const returnId = newId("ret");
+  const creditNoteNo = makeSerial("CN");
+  const path = `returns/${returnId}`;
+
+  try {
+    const batch = writeBatch(db);
+    let actuallyRestocked = false;
+
+    if (input.restocked && isManager) {
+      let remToRestore = Math.round(input.quantity);
+      const candidates = input.stocks
+        .filter((s) => s.drugId === input.drugId && s.remaining < s.quantity && !s.quarantined)
+        .sort((a, b) => b.expiryDate.getTime() - a.expiryDate.getTime());
+
+      for (const s of candidates) {
+        if (remToRestore <= 0) break;
+        const capacity = s.quantity - s.remaining;
+        const add = Math.min(remToRestore, capacity);
+        if (add > 0) {
+          batch.update(doc(db, "stocks", s.id), {
+            remaining: s.remaining + add,
+            updatedAt: serverTimestamp(),
+          });
+          remToRestore -= add;
+          actuallyRestocked = true;
+        }
+      }
+    }
+
+    batch.set(doc(db, "returns", returnId), {
+      creditNoteNo,
+      saleId: input.sale.id,
+      saleSerial: clamp(input.sale.serial, FIELD_LIMITS.serialMax),
+      drugId: input.drugId,
+      drugName: clamp(input.drugName, FIELD_LIMITS.drugNameMax),
+      quantity: Math.max(1, Math.round(input.quantity)),
+      refundCents: Math.max(0, Math.round(input.refundCents)),
+      restocked: actuallyRestocked,
+      reason: clamp(input.reason, FIELD_LIMITS.notesMax),
+      processedBy: actor.uid,
+      processedByName: clamp(actor.name || "Staff", 120),
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    await appendAuditEvent(
+      actor,
+      "SALE_RETURN",
+      `Issued credit note ${creditNoteNo} for sale ${input.sale.serial} (${input.drugName} x${input.quantity} · refund ${fmtCents(input.refundCents)})`,
+      {
+        entity: "Return",
+        target: creditNoteNo,
+        changes: [
+          { field: "refundCents", before: "0.00", after: fmtCents(input.refundCents) },
+          { field: "restocked", before: "false", after: String(actuallyRestocked) },
+          { field: "reason", before: "—", after: input.reason.slice(0, 80) },
+        ],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -935,7 +1267,534 @@ export async function recordDebtorRepayment(
   }
 }
 
-// --- Staff Management ---
+// --- Purchase Orders & GRN ---
+export async function createPurchaseOrder(
+  actor: { uid: string; name: string },
+  input: {
+    supplier: SupplierRecord;
+    items: { drug: DrugRecord; orderedQty: number; unitCostCents: number }[];
+    notes?: string;
+    markOrdered?: boolean;
+  },
+): Promise<void> {
+  const poId = newId("po");
+  const poNumber = makeSerial("PO");
+  const path = `purchaseOrders/${poId}`;
+  try {
+    const itemsSummary = JSON.stringify(
+      input.items.map((it) => ({
+        drugId: it.drug.id,
+        drugName: it.drug.name,
+        unit: it.drug.unit,
+        orderedQty: Math.max(1, Math.round(it.orderedQty)),
+        unitCostCents: Math.max(0, Math.round(it.unitCostCents)),
+      })),
+    ).slice(0, FIELD_LIMITS.changesMax);
+
+    const totalCostCents = input.items.reduce(
+      (s, it) => s + Math.max(1, Math.round(it.orderedQty)) * Math.max(0, Math.round(it.unitCostCents)),
+      0,
+    );
+    const status: PurchaseOrderStatus = input.markOrdered ? "ORDERED" : "DRAFT";
+
+    await setDoc(doc(db, "purchaseOrders", poId), {
+      poNumber,
+      supplierId: input.supplier.id,
+      supplierName: clamp(input.supplier.name, FIELD_LIMITS.supplierNameMax),
+      status,
+      itemsCount: input.items.length,
+      totalCostCents,
+      itemsSummary,
+      ...(input.notes?.trim() ? { notes: clamp(input.notes, FIELD_LIMITS.notesMax) } : {}),
+      createdBy: actor.uid,
+      createdByName: clamp(actor.name || "Manager", 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendAuditEvent(
+      actor,
+      "PO_CREATE",
+      `Created Purchase Order ${poNumber} for ${input.supplier.name} (${input.items.length} SKU lines)`,
+      {
+        entity: "PurchaseOrder",
+        target: poNumber,
+        changes: [
+          { field: "status", before: "—", after: status },
+          { field: "totalCost", before: "0.00", after: fmtCents(totalCostCents) },
+        ],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePurchaseOrderStatus(
+  actor: { uid: string; name: string },
+  po: PurchaseOrderRecord,
+  status: PurchaseOrderStatus,
+): Promise<void> {
+  const path = `purchaseOrders/${po.id}`;
+  try {
+    await updateDoc(doc(db, "purchaseOrders", po.id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "PO_STATUS",
+      `Updated PO ${po.poNumber} status to ${status}`,
+      {
+        entity: "PurchaseOrder",
+        target: po.poNumber,
+        changes: [{ field: "status", before: po.status, after: status }],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function receivePurchaseOrderGrn(
+  actor: { uid: string; name: string },
+  po: PurchaseOrderRecord,
+  grnLines: {
+    drug: DrugRecord;
+    supplier: SupplierRecord;
+    batchNo?: string;
+    branchId?: string;
+    quantity: number;
+    buyingPriceCents: number;
+    sellingPriceCents: number;
+    expiryDate: Date;
+  }[],
+): Promise<void> {
+  const path = `purchaseOrders/${po.id}`;
+  try {
+    const batch = writeBatch(db);
+    for (const line of grnLines) {
+      const stkId = newId("stk");
+      const qty = Math.max(1, Math.round(line.quantity));
+      const cleanBranch =
+        line.branchId && line.branchId !== "ALL"
+          ? clamp(line.branchId, FIELD_LIMITS.idMax)
+          : undefined;
+      batch.set(doc(db, "stocks", stkId), {
+        drugId: line.drug.id,
+        drugName: clamp(line.drug.name, FIELD_LIMITS.drugNameMax),
+        supplierId: line.supplier.id,
+        supplierName: clamp(line.supplier.name, FIELD_LIMITS.supplierNameMax),
+        ...(line.batchNo?.trim()
+          ? { batchNo: clamp(line.batchNo, FIELD_LIMITS.batchNoMax) }
+          : {}),
+        ...(cleanBranch ? { branchId: cleanBranch } : {}),
+        quantity: qty,
+        remaining: qty,
+        buyingPrice: Math.max(0, Math.round(line.buyingPriceCents)),
+        sellingPrice: Math.max(1, Math.round(line.sellingPriceCents)),
+        expiryDate: Timestamp.fromDate(line.expiryDate),
+        quarantined: false,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, "purchaseOrders", po.id), {
+      status: "RECEIVED",
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    await appendAuditEvent(
+      actor,
+      "PO_GRN_RECEIVE",
+      `Received GRN for PO ${po.poNumber} (${grnLines.length} stock batches added)`,
+      {
+        entity: "PurchaseOrder",
+        target: po.poNumber,
+        changes: [
+          { field: "status", before: po.status, after: "RECEIVED" },
+          { field: "batchesAdded", before: "0", after: String(grnLines.length) },
+        ],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Multi-Branch & Inter-Branch Stock Transfers ---
+export async function saveBranch(
+  actor: { uid: string; name: string },
+  input: {
+    id?: string;
+    code: string;
+    name: string;
+    city?: string;
+    phone?: string;
+    active: boolean;
+  },
+): Promise<void> {
+  const id = input.id || newId("branch");
+  const path = `branches/${id}`;
+  try {
+    const base = {
+      code: clamp(input.code, FIELD_LIMITS.pfnoMax).toUpperCase(),
+      name: clamp(input.name, FIELD_LIMITS.branchNameMax),
+      ...(input.city?.trim() ? { city: clamp(input.city, FIELD_LIMITS.locationMax) } : {}),
+      ...(input.phone?.trim() ? { phone: clamp(input.phone, FIELD_LIMITS.phoneMax) } : {}),
+      active: Boolean(input.active),
+      updatedAt: serverTimestamp(),
+    };
+    if (input.id) {
+      await updateDoc(doc(db, "branches", id), base);
+      await appendAuditEvent(actor, "BRANCH_UPDATE", `Updated branch ${base.name}`, {
+        entity: "Branch",
+        target: base.name,
+      });
+    } else {
+      await setDoc(doc(db, "branches", id), {
+        ...base,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+      await appendAuditEvent(actor, "BRANCH_ADD", `Added branch ${base.name} (${base.code})`, {
+        entity: "Branch",
+        target: base.name,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, input.id ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function createStockTransfer(
+  actor: { uid: string; name: string },
+  input: {
+    fromBranch: BranchRecord;
+    toBranch: BranchRecord;
+    drug: DrugRecord;
+    quantity: number;
+    notes?: string;
+  },
+): Promise<void> {
+  if (input.fromBranch.id === input.toBranch.id) {
+    throw new Error("Source and destination branches must be different.");
+  }
+  const id = newId("stn");
+  const path = `stockTransfers/${id}`;
+  try {
+    await setDoc(doc(db, "stockTransfers", id), {
+      fromBranchId: input.fromBranch.id,
+      fromBranchName: clamp(input.fromBranch.name, FIELD_LIMITS.branchNameMax),
+      toBranchId: input.toBranch.id,
+      toBranchName: clamp(input.toBranch.name, FIELD_LIMITS.branchNameMax),
+      drugId: input.drug.id,
+      drugName: clamp(input.drug.name, FIELD_LIMITS.drugNameMax),
+      quantity: Math.max(1, Math.round(input.quantity)),
+      status: "PENDING",
+      ...(input.notes?.trim() ? { notes: clamp(input.notes, FIELD_LIMITS.notesMax) } : {}),
+      createdBy: actor.uid,
+      createdByName: clamp(actor.name || "Manager", 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "STN_CREATE",
+      `Requested transfer of ${input.quantity} ${input.drug.name} (${input.fromBranch.name} -> ${input.toBranch.name})`,
+      { entity: "StockTransfer", target: input.drug.name },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function completeStockTransfer(
+  actor: { uid: string; name: string },
+  transfer: StockTransferRecord,
+  action: "COMPLETED" | "CANCELLED",
+  stocks: StockBatchRecord[],
+): Promise<void> {
+  const path = `stockTransfers/${transfer.id}`;
+  try {
+    if (action === "CANCELLED") {
+      await updateDoc(doc(db, "stockTransfers", transfer.id), {
+        status: "CANCELLED",
+        updatedAt: serverTimestamp(),
+      });
+      await appendAuditEvent(actor, "STN_CANCEL", `Cancelled transfer of ${transfer.drugName}`, {
+        entity: "StockTransfer",
+        target: transfer.drugName,
+      });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const candidates = stocks
+      .filter(
+        (s) =>
+          s.drugId === transfer.drugId &&
+          !s.quarantined &&
+          s.remaining > 0 &&
+          s.expiryDate.getTime() > nowMs &&
+          (s.branchId || DEFAULT_MAIN_BRANCH_ID) === transfer.fromBranchId,
+      )
+      .sort((a, b) => a.expiryDate.getTime() - b.expiryDate.getTime());
+
+    const allocations = allocateFEFO(candidates, transfer.quantity);
+    const batch = writeBatch(db);
+
+    for (const alloc of allocations) {
+      const src = candidates.find((c) => c.id === alloc.id)!;
+      batch.update(doc(db, "stocks", src.id), {
+        remaining: src.remaining - alloc.take,
+        updatedAt: serverTimestamp(),
+      });
+      const destId = newId("stk");
+      batch.set(doc(db, "stocks", destId), {
+        drugId: src.drugId,
+        drugName: src.drugName,
+        supplierId: src.supplierId,
+        supplierName: src.supplierName,
+        ...(src.batchNo ? { batchNo: src.batchNo } : {}),
+        branchId: transfer.toBranchId,
+        quantity: alloc.take,
+        remaining: alloc.take,
+        buyingPrice: src.buyingPrice,
+        sellingPrice: src.sellingPrice,
+        expiryDate: Timestamp.fromDate(src.expiryDate),
+        quarantined: false,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(doc(db, "stockTransfers", transfer.id), {
+      status: "COMPLETED",
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    await appendAuditEvent(
+      actor,
+      "STN_COMPLETE",
+      `Completed transfer of ${transfer.quantity} ${transfer.drugName} to ${transfer.toBranchName}`,
+      {
+        entity: "StockTransfer",
+        target: transfer.drugName,
+        changes: [
+          { field: "from", before: transfer.fromBranchName, after: transfer.toBranchName },
+          { field: "quantity", before: "0", after: String(transfer.quantity) },
+        ],
+      },
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message === "INSUFFICIENT_STOCK") {
+      throw new Error("Source branch does not have enough non-expired stock for this transfer.");
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Cashier Shifts ---
+export async function openCashierShift(
+  actor: { uid: string; name: string },
+  openingFloatCents: number,
+  branchId?: string,
+  notes?: string,
+): Promise<void> {
+  const id = newId("shift");
+  const path = `shifts/${id}`;
+  try {
+    const cleanFloat = Math.max(0, Math.round(openingFloatCents));
+    const cleanBranch =
+      branchId && branchId !== "ALL" ? clamp(branchId, FIELD_LIMITS.idMax) : undefined;
+    await setDoc(doc(db, "shifts", id), {
+      ...(cleanBranch ? { branchId: cleanBranch } : {}),
+      cashierUid: actor.uid,
+      cashierName: clamp(actor.name || "Cashier", 120),
+      openingFloatCents: cleanFloat,
+      expectedCashCents: cleanFloat,
+      status: "OPEN",
+      ...(notes?.trim() ? { notes: clamp(notes, FIELD_LIMITS.notesMax) } : {}),
+      openedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "SHIFT_OPEN",
+      `Opened cashier shift with float ${fmtCents(cleanFloat)}`,
+      { entity: "Shift", target: actor.name },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function closeCashierShift(
+  actor: { uid: string; name: string },
+  shift: ShiftRecord,
+  expectedCashCents: number,
+  actualCashCents: number,
+  notes?: string,
+): Promise<void> {
+  const path = `shifts/${shift.id}`;
+  try {
+    const exp = Math.max(0, Math.round(expectedCashCents));
+    const act = Math.max(0, Math.round(actualCashCents));
+    const variance = act - exp;
+    await updateDoc(doc(db, "shifts", shift.id), {
+      expectedCashCents: exp,
+      actualCashCents: act,
+      varianceCents: variance,
+      status: "CLOSED",
+      ...(notes?.trim() ? { notes: clamp(notes, FIELD_LIMITS.notesMax) } : {}),
+      closedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "SHIFT_CLOSE",
+      `Closed shift (expected ${fmtCents(exp)}, counted ${fmtCents(act)}, variance ${fmtCents(variance)})`,
+      {
+        entity: "Shift",
+        target: shift.cashierName,
+        changes: [
+          { field: "expectedCash", before: fmtCents(shift.openingFloatCents), after: fmtCents(exp) },
+          { field: "actualCash", before: "—", after: fmtCents(act) },
+          { field: "variance", before: "0.00", after: fmtCents(variance) },
+        ],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function approveCashierShift(
+  actor: { uid: string; name: string },
+  shift: ShiftRecord,
+): Promise<void> {
+  const path = `shifts/${shift.id}`;
+  try {
+    await updateDoc(doc(db, "shifts", shift.id), {
+      status: "APPROVED",
+      managerApprovedBy: clamp(actor.name || "Manager", 120),
+    });
+    await appendAuditEvent(
+      actor,
+      "SHIFT_APPROVE",
+      `Approved shift reconciliation for ${shift.cashierName}`,
+      {
+        entity: "Shift",
+        target: shift.cashierName,
+        changes: [{ field: "status", before: shift.status, after: "APPROVED" }],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Loyalty Customers ---
+export async function upsertLoyaltyCustomer(
+  actor: { uid: string; name: string },
+  phone: string,
+  name: string,
+): Promise<void> {
+  const cleanPhone = clamp(phone, FIELD_LIMITS.phoneMax);
+  const id = safeDocId(cleanPhone, "cust");
+  const path = `loyaltyCustomers/${id}`;
+  try {
+    const ref = doc(db, "loyaltyCustomers", id);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        name: clamp(name, FIELD_LIMITS.customerNameMax),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        phone: cleanPhone,
+        name: clamp(name, FIELD_LIMITS.customerNameMax),
+        points: 0,
+        lifetimeSpendCents: 0,
+        visits: 0,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Staff Session Registry ---
+export async function registerStaffSession(params: {
+  sessionId: string;
+  uid: string;
+  userName: string;
+  email: string;
+  role: UserRole;
+  deviceLabel: string;
+  branchName: string;
+}): Promise<void> {
+  try {
+    await setDoc(doc(db, "sessions", params.sessionId), {
+      uid: params.uid,
+      userName: clamp(params.userName || "Staff", 120),
+      email: clamp(params.email, FIELD_LIMITS.emailMax),
+      role: params.role,
+      deviceLabel: clamp(params.deviceLabel, FIELD_LIMITS.deviceLabelMax),
+      branchName: clamp(params.branchName || "Main Branch", FIELD_LIMITS.branchNameMax),
+      revoked: false,
+      lastActiveAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking session telemetry registration
+  }
+}
+
+export async function heartbeatStaffSession(sessionId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, "sessions", sessionId), {
+      lastActiveAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore transient offline heartbeat failure
+  }
+}
+
+export async function revokeStaffSession(
+  actor: { uid: string; name: string },
+  sessionId: string,
+  targetUserName: string,
+): Promise<void> {
+  const path = `sessions/${sessionId}`;
+  try {
+    await updateDoc(doc(db, "sessions", sessionId), {
+      revoked: true,
+      lastActiveAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "SESSION_REVOKE",
+      `Remotely revoked active session for ${targetUserName}`,
+      {
+        entity: "Session",
+        target: targetUserName,
+        changes: [{ field: "revoked", before: "false", after: "true" }],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Staff Management & Security Profile ---
 export async function updateStaffMember(
   actor: { uid: string; name: string },
   targetUid: string,
@@ -982,6 +1841,42 @@ export async function updateStaffMember(
   }
 }
 
+export async function updateUserSecurityProfile(
+  actor: { uid: string; name: string },
+  targetUid: string,
+  updates: { totpEnabled?: boolean; pinHash?: string },
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, "users", targetUid), {
+      ...(typeof updates.totpEnabled === "boolean"
+        ? { totpEnabled: updates.totpEnabled }
+        : {}),
+      ...(updates.pinHash !== undefined
+        ? { pinHash: clamp(updates.pinHash, FIELD_LIMITS.pinHashMax) }
+        : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      "SECURITY_UPDATE",
+      `Updated MFA / Step-Up PIN security configuration for ${actor.name}`,
+      {
+        entity: "Security",
+        target: actor.name,
+        changes: [
+          ...(typeof updates.totpEnabled === "boolean"
+            ? [{ field: "totpEnabled", before: "—", after: String(updates.totpEnabled) }]
+            : []),
+          ...(updates.pinHash ? [{ field: "stepUpPin", before: "—", after: "Configured" }] : []),
+        ],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // --- Global Pharmacy Settings ---
 export async function savePharmacySettings(
   actor: { uid: string; name: string },
@@ -1000,11 +1895,26 @@ export async function savePharmacySettings(
       branchName: clamp(settings.branchName, FIELD_LIMITS.branchNameMax),
       lowStockThreshold: Math.max(1, Math.min(10000, Math.round(settings.lowStockThreshold))),
       expiryAlertDays: Math.max(1, Math.min(365, Math.round(settings.expiryAlertDays))),
+      idleTimeoutMinutes: Math.max(
+        1,
+        Math.min(480, Math.round(settings.idleTimeoutMinutes ?? DEFAULT_SETTINGS.idleTimeoutMinutes!)),
+      ),
+      maxDiscountPct: Math.max(
+        0,
+        Math.min(100, Math.round(settings.maxDiscountPct ?? DEFAULT_SETTINGS.maxDiscountPct!)),
+      ),
+      requireStepUpForSensitive: Boolean(settings.requireStepUpForSensitive),
+      webhookUrl: clamp(settings.webhookUrl, FIELD_LIMITS.webhookUrlMax),
+      loyaltyEarnRate: Math.max(
+        0,
+        Math.min(100, Math.round(settings.loyaltyEarnRate ?? DEFAULT_SETTINGS.loyaltyEarnRate!)),
+      ),
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
     };
 
     await setDoc(ref, nextFields);
+    setConfiguredWebhookUrl(nextFields.webhookUrl);
     const changes = computeFieldChanges(
       beforeData,
       nextFields,
@@ -1014,7 +1924,7 @@ export async function savePharmacySettings(
       actor,
       "SETTINGS_UPDATE",
       `Updated global settings (${nextFields.currency}, ${nextFields.branchName})`,
-      { entity: "Settings", target: "Global Configuration", changes },
+      { entity: "Settings", target: "Global Configuration", changes, webhookUrl: nextFields.webhookUrl },
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1033,6 +1943,8 @@ export async function importDrugsBulk(
     unit: string;
     priceCents: number;
     reorderLevel: number;
+    isControlled?: boolean;
+    scheduleClass?: ScheduleClass;
   }[],
 ): Promise<number> {
   const path = "drugs/csv-import";
@@ -1042,6 +1954,8 @@ export async function importDrugsBulk(
       const batch = writeBatch(db);
       for (const r of rows.slice(i, i + CHUNK)) {
         const id = newId("drug");
+        const sc: ScheduleClass = r.scheduleClass || (r.isControlled ? "CONTROLLED_S2" : "OTC");
+        const ctrl = Boolean(r.isControlled || sc === "CONTROLLED_S2" || sc === "NARCOTIC_S3");
         batch.set(doc(db, "drugs", id), {
           name: clamp(r.name, FIELD_LIMITS.drugNameMax),
           ...(r.genericName?.trim()
@@ -1057,6 +1971,8 @@ export async function importDrugsBulk(
           unit: clamp(r.unit, FIELD_LIMITS.unitMax),
           price: Math.max(0, Math.round(r.priceCents)),
           reorderLevel: Math.max(0, Math.round(r.reorderLevel)),
+          isControlled: ctrl,
+          scheduleClass: sc,
           createdBy: actor.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1241,13 +2157,13 @@ export async function seedStarterPharmacyCatalog(actor: {
     });
 
     const starterDrugs = [
-      { id: "drug_starter_01", stkId: "stk_starter_01", name: "Paracetamol 500mg", genericName: "Acetaminophen", category: "Analgesic", barcode: "890100100001", form: "Tablet", unit: "tabs", price: 150, reorder: 50, qty: 400, expDays: 365, sup: sup1 },
-      { id: "drug_starter_02", stkId: "stk_starter_02", name: "Amoxicillin 500mg", genericName: "Amoxicillin Trihydrate", category: "Antibiotic", barcode: "890100100002", form: "Capsule", unit: "caps", price: 420, reorder: 30, qty: 180, expDays: 180, sup: sup1 },
-      { id: "drug_starter_03", stkId: "stk_starter_03", name: "Omeprazole 20mg", genericName: "Omeprazole DR", category: "Gastrointestinal", barcode: "890100100003", form: "Capsule", unit: "caps", price: 380, reorder: 25, qty: 120, expDays: 14, sup: sup2 },
-      { id: "drug_starter_04", stkId: "stk_starter_04", name: "Atorvastatin 20mg", genericName: "Atorvastatin Calcium", category: "Cardiovascular", barcode: "890100100004", form: "Tablet", unit: "tabs", price: 650, reorder: 20, qty: 90, expDays: 290, sup: sup1 },
-      { id: "drug_starter_05", stkId: "stk_starter_05", name: "Metformin 500mg XR", genericName: "Metformin HCl", category: "Diabetes & Endocrine", barcode: "890100100005", form: "Tablet", unit: "tabs", price: 290, reorder: 40, qty: 8, expDays: 220, sup: sup2 },
-      { id: "drug_starter_06", stkId: "stk_starter_06", name: "Salbutamol Inhaler 100mcg", genericName: "Albuterol Sulfate", category: "Respiratory", barcode: "890100100006", form: "Inhaler", unit: "pcs", price: 1250, reorder: 10, qty: 24, expDays: 420, sup: sup1 },
-      { id: "drug_starter_07", stkId: "stk_starter_07", name: "Azithromycin 250mg", genericName: "Azithromycin Dihydrate", category: "Antibiotic", barcode: "890100100007", form: "Tablet", unit: "tabs", price: 540, reorder: 15, qty: 0, expDays: 300, sup: sup2 },
+      { id: "drug_starter_01", stkId: "stk_starter_01", name: "Paracetamol 500mg", genericName: "Acetaminophen", category: "Analgesic", barcode: "890100100001", form: "Tablet", unit: "tabs", price: 150, reorder: 50, qty: 400, expDays: 365, sup: sup1, sc: "OTC" as ScheduleClass },
+      { id: "drug_starter_02", stkId: "stk_starter_02", name: "Amoxicillin 500mg", genericName: "Amoxicillin Trihydrate", category: "Antibiotic", barcode: "890100100002", form: "Capsule", unit: "caps", price: 420, reorder: 30, qty: 180, expDays: 180, sup: sup1, sc: "PRESCRIPTION" as ScheduleClass },
+      { id: "drug_starter_03", stkId: "stk_starter_03", name: "Omeprazole 20mg", genericName: "Omeprazole DR", category: "Gastrointestinal", barcode: "890100100003", form: "Capsule", unit: "caps", price: 380, reorder: 25, qty: 120, expDays: 14, sup: sup2, sc: "PRESCRIPTION" as ScheduleClass },
+      { id: "drug_starter_04", stkId: "stk_starter_04", name: "Atorvastatin 20mg", genericName: "Atorvastatin Calcium", category: "Cardiovascular", barcode: "890100100004", form: "Tablet", unit: "tabs", price: 650, reorder: 20, qty: 90, expDays: 290, sup: sup1, sc: "PRESCRIPTION" as ScheduleClass },
+      { id: "drug_starter_05", stkId: "stk_starter_05", name: "Metformin 500mg XR", genericName: "Metformin HCl", category: "Diabetes & Endocrine", barcode: "890100100005", form: "Tablet", unit: "tabs", price: 290, reorder: 40, qty: 8, expDays: 220, sup: sup2, sc: "PRESCRIPTION" as ScheduleClass },
+      { id: "drug_starter_06", stkId: "stk_starter_06", name: "Salbutamol Inhaler 100mcg", genericName: "Albuterol Sulfate", category: "Respiratory", barcode: "890100100006", form: "Inhaler", unit: "pcs", price: 1250, reorder: 10, qty: 24, expDays: 420, sup: sup1, sc: "PRESCRIPTION" as ScheduleClass },
+      { id: "drug_starter_07", stkId: "stk_starter_07", name: "Azithromycin 250mg", genericName: "Azithromycin Dihydrate", category: "Antibiotic", barcode: "890100100007", form: "Tablet", unit: "tabs", price: 540, reorder: 15, qty: 0, expDays: 300, sup: sup2, sc: "PRESCRIPTION" as ScheduleClass },
     ];
 
     for (const item of starterDrugs) {
@@ -1261,6 +2177,8 @@ export async function seedStarterPharmacyCatalog(actor: {
         unit: item.unit,
         price: item.price,
         reorderLevel: item.reorder,
+        isControlled: false,
+        scheduleClass: item.sc,
         createdBy: actor.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1303,3 +2221,94 @@ export async function seedStarterPharmacyCatalog(actor: {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+// --- Autonomous Pharmacy Agent Proposals (Manager-only) ---
+export async function saveAiProposalsBatch(
+  actor: { uid: string; name: string },
+  drafts: GeneratedProposalDraft[],
+  existingProposals: AiProposalRecord[],
+): Promise<number> {
+  const pendingKeys = new Set(
+    existingProposals
+      .filter((p) => p.status === "PENDING")
+      .map((p) => p.proposalKey),
+  );
+  const toCreate = drafts
+    .filter((d) => !pendingKeys.has(d.proposalKey))
+    .slice(0, 20);
+  if (toCreate.length === 0) return 0;
+
+  const path = "aiProposals/batch";
+  try {
+    const batch = writeBatch(db);
+    for (const draft of toCreate) {
+      const id = newId("aip");
+      batch.set(doc(db, "aiProposals", id), {
+        proposalKey: clamp(draft.proposalKey, FIELD_LIMITS.idMax),
+        type: draft.type,
+        severity: draft.severity,
+        title: clamp(draft.title, FIELD_LIMITS.proposalTitleMax),
+        summary: clamp(draft.summary, FIELD_LIMITS.proposalSummaryMax),
+        recommendedAction: clamp(draft.recommendedAction, 200),
+        payloadJson: clamp(draft.payloadJson, FIELD_LIMITS.payloadJsonMax),
+        status: "PENDING" satisfies AiProposalStatus,
+        createdBy: actor.uid,
+        createdByName: clamp(actor.name || "Manager", 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    await appendAuditEvent(
+      actor,
+      "AI_AGENT_SCAN",
+      `Autonomous Pharmacy Agent generated ${toCreate.length} new approval proposal(s)`,
+      {
+        entity: "AiProposal",
+        target: `${toCreate.length} Proposal(s)`,
+        changes: [
+          {
+            field: "proposalsCreated",
+            before: "0",
+            after: toCreate.map((d) => d.type).slice(0, 5).join(", "),
+          },
+        ],
+      },
+    );
+    return toCreate.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function reviewAiProposal(
+  actor: { uid: string; name: string },
+  proposal: AiProposalRecord,
+  nextStatus: "APPROVED" | "DISMISSED",
+): Promise<void> {
+  const path = `aiProposals/${proposal.id}`;
+  try {
+    await updateDoc(doc(db, "aiProposals", proposal.id), {
+      status: nextStatus,
+      reviewedByName: clamp(actor.name || "Manager", 120),
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditEvent(
+      actor,
+      nextStatus === "APPROVED" ? "AI_AGENT_APPROVE" : "AI_AGENT_DISMISS",
+      `${nextStatus === "APPROVED" ? "Approved" : "Dismissed"} Autonomous Agent proposal: ${proposal.title}`,
+      {
+        entity: "AiProposal",
+        target: proposal.title,
+        changes: [
+          { field: "status", before: proposal.status, after: nextStatus },
+          { field: "type", before: "—", after: proposal.type },
+        ],
+      },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+

@@ -1,8 +1,17 @@
 "use client";
 
 import { getApp, getApps, initializeApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
-import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
+import {
+  doc,
+  type Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from "firebase/firestore";
 import firebaseAppletConfig from "../firebase-applet-config.json";
 
 const firebaseConfig = {
@@ -26,7 +35,45 @@ export const FIREBASE_DATABASE_ID =
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, FIREBASE_DATABASE_ID);
+
+let appCheckActive = false;
+if (typeof window !== "undefined") {
+  const siteKey = process.env.NEXT_PUBLIC_FIREBASE_APP_CHECK_SITE_KEY;
+  if (siteKey && siteKey.trim().length > 0) {
+    try {
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(siteKey.trim()),
+        isTokenAutoRefreshEnabled: true,
+      });
+      appCheckActive = true;
+    } catch {
+      // Non-blocking in preview/sandbox environments
+    }
+  }
+}
+
+export const isAppCheckConfigured = appCheckActive;
+
+function createOptimizedFirestore(): Firestore {
+  if (typeof window !== "undefined") {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        FIREBASE_DATABASE_ID,
+      );
+    } catch {
+      return getFirestore(app, FIREBASE_DATABASE_ID);
+    }
+  }
+  return getFirestore(app, FIREBASE_DATABASE_ID);
+}
+
+export const db = createOptimizedFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
@@ -107,8 +154,6 @@ export async function testConnection(): Promise<{
       return { status: "database-missing", detail: msg };
     }
     if (msg.toLowerCase().includes("missing or insufficient permissions")) {
-      // Rules intentionally deny unauthenticated reads on /test/connection —
-      // receiving a rules response proves suwaseva-db is live and reachable!
       return { status: "connected" };
     }
     return { status: "error", detail: msg };

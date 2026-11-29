@@ -1,9 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { FileSpreadsheet, Plus, ShieldBan, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { FileSpreadsheet, Plus, QrCode, ShieldBan, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { BarcodeScannerModal } from "@/components/barcode-scanner-modal";
 import { CsvImportModal, type CsvValidationError } from "@/components/csv-import-modal";
 import { usePharmacy } from "@/components/firebase-provider";
+import type { ParsedBarcode } from "@/lib/clinical-safety";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { DrugRecord, FIELD_LIMITS, StockBatchRecord, SupplierRecord } from "@/lib/pharmacy-types";
@@ -37,6 +39,8 @@ export default function StockPage() {
     stocks,
     drugs,
     suppliers,
+    branches,
+    activeBranchId,
     settings,
     receiveStockBatch,
     toggleStockQuarantine,
@@ -50,11 +54,13 @@ export default function StockPage() {
     "ALL" | "GOOD" | "SOON" | "EXPIRED" | "QUARANTINED" | "DEPLETED"
   >("ALL");
   const [modalOpen, setModalOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<StockBatchRecord | null>(null);
 
   const [drugId, setDrugId] = useState("");
   const [supplierId, setSupplierId] = useState("");
+  const [branchId, setBranchId] = useState("branch_main");
   const [batchNo, setBatchNo] = useState("");
   const [quantity, setQuantity] = useState("");
   const [buyingPrice, setBuyingPrice] = useState("");
@@ -66,14 +72,28 @@ export default function StockPage() {
 
   const soonMs = nowMs + settings.expiryAlertDays * 86_400_000;
 
+  const branchNameById = useMemo(
+    () => new Map(branches.map((b) => [b.id, `${b.code} · ${b.name}`])),
+    [branches],
+  );
+
   const filtered = useMemo(() => {
-    if (filter === "ALL") return stocks;
-    return stocks.filter((b) => getBatchStatus(b, nowMs, soonMs) === filter);
-  }, [stocks, filter, nowMs, soonMs]);
+    const branchScoped =
+      activeBranchId === "ALL"
+        ? stocks
+        : stocks.filter((b) => (b.branchId || "branch_main") === activeBranchId);
+    if (filter === "ALL") return branchScoped;
+    return branchScoped.filter((b) => getBatchStatus(b, nowMs, soonMs) === filter);
+  }, [stocks, activeBranchId, filter, nowMs, soonMs]);
 
   function openModal() {
     setDrugId(drugs[0]?.id ?? "");
     setSupplierId(suppliers[0]?.id ?? "");
+    setBranchId(
+      activeBranchId !== "ALL"
+        ? activeBranchId
+        : (branches[0]?.id ?? "branch_main"),
+    );
     setBatchNo("");
     setQuantity("");
     setBuyingPrice("");
@@ -82,6 +102,27 @@ export default function StockPage() {
     setSyncDrugPrice(true);
     setError(null);
     setModalOpen(true);
+  }
+
+  function handleGs1Scan(parsed: ParsedBarcode) {
+    const matched = drugs.find(
+      (d) =>
+        d.barcode &&
+        (d.barcode.toLowerCase() === parsed.barcode.toLowerCase() ||
+          parsed.barcode.replace(/^0+/, "") === d.barcode.replace(/^0+/, "")),
+    );
+    if (matched) {
+      setDrugId(matched.id);
+      if (!sellingPrice) {
+        setSellingPrice(String(fromCents(matched.price)));
+      }
+    }
+    if (parsed.batchNo) {
+      setBatchNo(parsed.batchNo);
+    }
+    if (parsed.expiryDateIso) {
+      setExpiryDate(parsed.expiryDateIso);
+    }
   }
 
   async function handleReceive(e: React.FormEvent) {
@@ -128,6 +169,7 @@ export default function StockPage() {
         drug,
         supplier,
         batchNo,
+        branchId,
         quantity: qty,
         buyingPriceCents: buyCents,
         sellingPriceCents: sellCents,
@@ -268,6 +310,7 @@ export default function StockPage() {
               <tr>
                 <Th>Medicine</Th>
                 <Th>Batch No.</Th>
+                <Th>Branch</Th>
                 <Th>Supplier</Th>
                 <Th>Remaining / Qty</Th>
                 <Th>Buy / Sell</Th>
@@ -284,6 +327,9 @@ export default function StockPage() {
                     <Td className="font-medium text-sky-50">{b.drugName}</Td>
                     <Td className="font-mono text-xs text-sky-300/70">
                       {b.batchNo || "—"}
+                    </Td>
+                    <Td className="text-xs text-sky-300/75">
+                      {branchNameById.get(b.branchId || "branch_main") || b.branchId || "MAIN-01"}
                     </Td>
                     <Td className="text-xs text-sky-200/80">{b.supplierName}</Td>
                     <Td className="font-mono text-xs tabular-nums">
@@ -355,6 +401,19 @@ export default function StockPage() {
         maxWidth="max-w-lg"
       >
         <form onSubmit={handleReceive} className="space-y-3.5">
+          <div className="flex items-center justify-between rounded-lg border border-[#14396b] bg-[#04142b] px-3 py-2 text-xs text-sky-200/80">
+            <span>Auto-fill GTIN, Lot &amp; Expiry from carton GS1 DataMatrix</span>
+            <Button
+              type="button"
+              variant="secondary"
+              className="px-2.5 py-1 text-xs"
+              onClick={() => setScannerOpen(true)}
+            >
+              <QrCode className="h-3.5 w-3.5 text-brand-300" />
+              Scan GS1 / Barcode
+            </Button>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <Select
               label="Medicine"
@@ -379,6 +438,19 @@ export default function StockPage() {
               ))}
             </Select>
           </div>
+          {branches.length > 0 && (
+            <Select
+              label="Receiving Branch"
+              value={branchId}
+              onChange={(e) => setBranchId(e.target.value)}
+            >
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.code} · {b.name}
+                </option>
+              ))}
+            </Select>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <Input
               label="Batch number"
@@ -452,6 +524,13 @@ export default function StockPage() {
           </div>
         </form>
       </DialogModal>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleGs1Scan}
+        title="Scan Stock Carton (GS1 / Barcode)"
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

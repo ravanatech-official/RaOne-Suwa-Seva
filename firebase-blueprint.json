@@ -2,54 +2,21 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Staff user profile and role assignment for RaOne Suwa Seva",
+      "description": "Staff user profile, role assignment, 2FA TOTP & Step-Up PIN status",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "pfno": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 32
-        },
-        "firstName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "lastName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 160
-        },
-        "role": {
-          "type": "string",
-          "enum": ["MANAGER", "PHARMACIST"]
-        },
-        "phone": {
-          "type": "string",
-          "maxLength": 32
-        },
-        "active": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pfno": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "lastName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["MANAGER", "PHARMACIST"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "totpEnabled": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "pfno", "firstName", "lastName", "email", "role", "active", "createdAt", "updatedAt"]
     },
@@ -71,7 +38,7 @@
     },
     "Drug": {
       "title": "Drug",
-      "description": "Medicine catalog item with pricing in integer cents",
+      "description": "Medicine catalog item with schedule classification & pricing in integer cents",
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 140 },
@@ -82,6 +49,8 @@
         "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
         "price": { "type": "integer" },
         "reorderLevel": { "type": "integer" },
+        "isControlled": { "type": "boolean" },
+        "scheduleClass": { "type": "string", "enum": ["OTC", "PRESCRIPTION", "CONTROLLED_S2", "NARCOTIC_S3"] },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -90,7 +59,7 @@
     },
     "StockBatch": {
       "title": "StockBatch",
-      "description": "Received inventory batch tracked for FEFO expiry control",
+      "description": "Received inventory batch tracked for FEFO expiry & multi-branch control",
       "type": "object",
       "properties": {
         "drugId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -98,6 +67,7 @@
         "supplierId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "batchNo": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 128 },
         "quantity": { "type": "integer" },
         "remaining": { "type": "integer" },
         "buyingPrice": { "type": "integer" },
@@ -112,7 +82,7 @@
     },
     "Sale": {
       "title": "Sale",
-      "description": "Point of sale receipt header",
+      "description": "Point of sale receipt header with loyalty & insurance metadata",
       "type": "object",
       "properties": {
         "serial": { "type": "string", "minLength": 1, "maxLength": 48 },
@@ -120,8 +90,15 @@
         "paid": { "type": "integer" },
         "discount": { "type": "integer" },
         "balance": { "type": "integer" },
-        "paymentMethod": { "type": "string", "enum": ["CASH", "CARD", "DIGITAL"] },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "CARD", "DIGITAL", "INSURANCE"] },
         "customerName": { "type": "string", "maxLength": 120 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "loyaltyPhone": { "type": "string", "maxLength": 40 },
+        "loyaltyPointsEarned": { "type": "integer" },
+        "loyaltyPointsRedeemed": { "type": "integer" },
+        "insuranceProvider": { "type": "string", "maxLength": 100 },
+        "insurancePolicyNo": { "type": "string", "maxLength": 64 },
+        "insuranceClaimCents": { "type": "integer" },
         "itemCount": { "type": "integer" },
         "soldBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "soldByName": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -164,7 +141,7 @@
     },
     "AuditEvent": {
       "title": "AuditEvent",
-      "description": "Append-only operational and security audit event with field-level diff payload",
+      "description": "Append-only operational and security audit event with SHA-256 hash chain & field-level diffs",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -174,13 +151,15 @@
         "entity": { "type": "string", "minLength": 1, "maxLength": 64 },
         "target": { "type": "string", "minLength": 1, "maxLength": 140 },
         "changes": { "type": "string", "maxLength": 1800 },
+        "prevHash": { "type": "string", "maxLength": 64 },
+        "entryHash": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "userName", "action", "description", "createdAt"]
     },
     "PharmacySettings": {
       "title": "PharmacySettings",
-      "description": "Global RaOne Suwa Seva configuration",
+      "description": "Global RaOne Suwa Seva configuration and security policies",
       "type": "object",
       "properties": {
         "companyName": { "type": "string", "minLength": 1, "maxLength": 80 },
@@ -189,10 +168,187 @@
         "branchName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "lowStockThreshold": { "type": "integer" },
         "expiryAlertDays": { "type": "integer" },
+        "idleTimeoutMinutes": { "type": "integer" },
+        "maxDiscountPct": { "type": "integer" },
+        "requireStepUpForSensitive": { "type": "boolean" },
+        "webhookUrl": { "type": "string", "maxLength": 240 },
+        "loyaltyEarnRate": { "type": "integer" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyName", "appName", "currency", "branchName", "lowStockThreshold", "expiryAlertDays", "updatedBy", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Pharmacy branch / dispensary location",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Inter-branch Stock Transfer Note (STN)",
+      "type": "object",
+      "properties": {
+        "fromBranchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromBranchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toBranchId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toBranchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "CANCELLED"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromBranchId", "fromBranchName", "toBranchId", "toBranchName", "drugId", "drugName", "quantity", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Supplier purchase order and GRN lifecycle",
+      "type": "object",
+      "properties": {
+        "poNumber": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["DRAFT", "ORDERED", "RECEIVED", "CANCELLED"] },
+        "itemsCount": { "type": "integer" },
+        "totalCostCents": { "type": "integer" },
+        "itemsSummary": { "type": "string", "minLength": 1, "maxLength": 1800 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["poNumber", "supplierId", "supplierName", "status", "itemsCount", "totalCostCents", "itemsSummary", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "ControlledRegisterEntry": {
+      "title": "ControlledRegisterEntry",
+      "description": "Immutable NMRA controlled & narcotic dispensing log",
+      "type": "object",
+      "properties": {
+        "saleSerial": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "scheduleClass": { "type": "string", "enum": ["OTC", "PRESCRIPTION", "CONTROLLED_S2", "NARCOTIC_S3"] },
+        "quantity": { "type": "integer" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "patientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "patientIdNo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "doctorRegNo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "prescriptionRef": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "dispensedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dispensedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["saleSerial", "drugId", "drugName", "scheduleClass", "quantity", "unit", "patientName", "patientIdNo", "doctorRegNo", "prescriptionRef", "dispensedBy", "dispensedByName", "createdAt"]
+    },
+    "SalesReturn": {
+      "title": "SalesReturn",
+      "description": "Immutable customer return and credit note adjustment",
+      "type": "object",
+      "properties": {
+        "creditNoteNo": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "saleSerial": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "drugId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "drugName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "integer" },
+        "refundCents": { "type": "integer" },
+        "restocked": { "type": "boolean" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "processedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "processedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creditNoteNo", "saleId", "saleSerial", "drugId", "drugName", "quantity", "refundCents", "restocked", "reason", "processedBy", "processedByName", "createdAt"]
+    },
+    "ShiftReconciliation": {
+      "title": "ShiftReconciliation",
+      "description": "Cashier shift drawer reconciliation & Manager sign-off",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "cashierUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "openingFloatCents": { "type": "integer" },
+        "expectedCashCents": { "type": "integer" },
+        "actualCashCents": { "type": "integer" },
+        "varianceCents": { "type": "integer" },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED", "APPROVED"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "managerApprovedBy": { "type": "string", "maxLength": 120 },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cashierUid", "cashierName", "openingFloatCents", "expectedCashCents", "status", "openedAt"]
+    },
+    "LoyaltyCustomer": {
+      "title": "LoyaltyCustomer",
+      "description": "Registered loyalty customer points & lifetime spend",
+      "type": "object",
+      "properties": {
+        "phone": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "points": { "type": "integer" },
+        "lifetimeSpendCents": { "type": "integer" },
+        "visits": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phone", "name", "points", "lifetimeSpendCents", "visits", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StaffSession": {
+      "title": "StaffSession",
+      "description": "Active staff session registry supporting remote manager force-logout",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["MANAGER", "PHARMACIST"] },
+        "deviceLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "revoked": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userName", "email", "role", "deviceLabel", "branchName", "revoked", "lastActiveAt", "createdAt"]
+    },
+    "AiProposal": {
+      "title": "AiProposal",
+      "description": "Autonomous Pharmacy Agent draft proposal and daily briefing record requiring human approval",
+      "type": "object",
+      "properties": {
+        "proposalKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["PO_DRAFT", "EXPIRY_RESCUE", "BRANCH_TRANSFER", "ANOMALY_ALERT", "MORNING_BRIEFING"] },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "recommendedAction": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "payloadJson": { "type": "string", "maxLength": 3500 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "DISMISSED"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["proposalKey", "type", "severity", "title", "summary", "recommendedAction", "payloadJson", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -231,6 +387,42 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/PharmacySettings" },
       "description": "Pharmacy branding and localization settings"
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Pharmacy branches"
+    },
+    "/stockTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransfer" },
+      "description": "Inter-branch stock transfers"
+    },
+    "/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Supplier purchase orders"
+    },
+    "/controlledRegister/{entryId}": {
+      "schema": { "$ref": "#/entities/ControlledRegisterEntry" },
+      "description": "NMRA controlled and narcotic dispensing register"
+    },
+    "/returns/{returnId}": {
+      "schema": { "$ref": "#/entities/SalesReturn" },
+      "description": "Customer sales returns and credit notes"
+    },
+    "/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftReconciliation" },
+      "description": "Cashier shift drawer reconciliations"
+    },
+    "/loyaltyCustomers/{customerId}": {
+      "schema": { "$ref": "#/entities/LoyaltyCustomer" },
+      "description": "Loyalty customer points accounts"
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StaffSession" },
+      "description": "Active staff sessions for remote revocation"
+    },
+    "/aiProposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/AiProposal" },
+      "description": "Autonomous Agent draft action proposals and daily briefings awaiting manager review"
     }
   }
 }

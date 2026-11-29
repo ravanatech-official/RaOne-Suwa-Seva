@@ -20,7 +20,7 @@ import {
 } from "@/components/ui";
 
 export default function ReportsPage() {
-  const { sales, settings, fetchSaleItems, recordCsvExport } = usePharmacy();
+  const { sales, returns, settings, fetchSaleItems, recordCsvExport } = usePharmacy();
 
   const defaultRange = useMemo(() => parseRange(), []);
   const [fromStr, setFromStr] = useState(() => toDateInput(defaultRange.start));
@@ -69,15 +69,40 @@ export default function ReportsPage() {
     };
   }, [missingSales, fetchSaleItems]);
 
+  const filteredReturns = useMemo(
+    () =>
+      returns.filter(
+        (r) =>
+          r.createdAt.getTime() >= start.getTime() &&
+          r.createdAt.getTime() <= end.getTime(),
+      ),
+    [returns, start, end],
+  );
+
   const revenue = useMemo(
     () => filteredSales.reduce((sum, s) => sum + s.total, 0),
     [filteredSales],
   );
 
+  const totalRefunds = useMemo(
+    () => filteredReturns.reduce((sum, r) => sum + r.refundCents, 0),
+    [filteredReturns],
+  );
+
+  const netRevenue = revenue - totalRefunds;
+
   const totalDiscount = useMemo(
     () => filteredSales.reduce((sum, s) => sum + s.discount, 0),
     [filteredSales],
   );
+
+  const paymentBreakdown = useMemo(() => {
+    const map = { CASH: 0, CARD: 0, DIGITAL: 0, INSURANCE: 0 };
+    for (const s of filteredSales) {
+      map[s.paymentMethod] = (map[s.paymentMethod] ?? 0) + s.total;
+    }
+    return map;
+  }, [filteredSales]);
 
   const { unitsSold, topDrugs } = useMemo(() => {
     let units = 0;
@@ -242,23 +267,34 @@ export default function ReportsPage() {
         </div>
       </Card>
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <Card className="p-5">
           <p className="text-xs font-medium text-sky-300/75">Gross Revenue</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-brand-200 tabular-nums">
+          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
             {formatMoney(revenue, settings.currency)}
           </p>
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium text-sky-300/75">Transactions</p>
-          <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
-            {filteredSales.length}
+          <p className="text-xs font-medium text-sky-300/75">
+            Returns ({filteredReturns.length})
+          </p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-rose-300 tabular-nums">
+            -{formatMoney(totalRefunds, settings.currency)}
+          </p>
+        </Card>
+        <Card className="p-5">
+          <p className="text-xs font-medium text-sky-300/75">Net Revenue</p>
+          <p className="mt-1 font-mono text-2xl font-semibold text-brand-200 tabular-nums">
+            {formatMoney(netRevenue, settings.currency)}
           </p>
         </Card>
         <Card className="p-5">
           <p className="text-xs font-medium text-sky-300/75">Units Dispensed</p>
           <p className="mt-1 font-mono text-2xl font-semibold text-sky-50 tabular-nums">
             {loadingItems ? "..." : unitsSold}
+          </p>
+          <p className="mt-1 text-[11px] text-sky-300/65">
+            {filteredSales.length} transactions
           </p>
         </Card>
         <Card className="p-5">
@@ -268,6 +304,25 @@ export default function ReportsPage() {
           </p>
         </Card>
       </div>
+
+      <Card className="mb-6 p-4">
+        <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-sky-300/80">
+          Tender &amp; Insurance Breakdown
+        </p>
+        <div className="grid gap-3 sm:grid-cols-4">
+          {(["CASH", "CARD", "DIGITAL", "INSURANCE"] as const).map((method) => (
+            <div
+              key={method}
+              className="rounded-lg border border-[#14396b] bg-[#04142b] px-3.5 py-2.5"
+            >
+              <span className="text-[11px] font-medium text-sky-300/75">{method}</span>
+              <p className="mt-0.5 font-mono text-sm font-semibold text-brand-200 tabular-nums">
+                {formatMoney(paymentBreakdown[method], settings.currency)}
+              </p>
+            </div>
+          ))}
+        </div>
+      </Card>
 
       {topDrugs.length > 0 && (
         <Card className="mb-6">

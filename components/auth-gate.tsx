@@ -19,7 +19,9 @@ import {
 } from "lucide-react";
 import { formatChangesInline, parseChanges } from "@/lib/audit-diff";
 import { usePharmacy } from "./firebase-provider";
+import { JarvisAssistant } from "./jarvis-assistant";
 import { Button, Card } from "./ui";
+import { IdleLockOverlay } from "./security-overlays";
 import { Sidebar } from "./sidebar";
 
 export function AuthGate({
@@ -296,6 +298,8 @@ export function AuthGate({
           {children}
         </div>
       </main>
+      <JarvisAssistant />
+      <IdleLockOverlay />
     </div>
   );
 }

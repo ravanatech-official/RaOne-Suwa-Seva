@@ -68,7 +68,14 @@ export default function LoginPage() {
       await signInGoogle();
       router.replace("/dashboard");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Google sign-in failed.");
+      const msg = e instanceof Error ? e.message : "Google sign-in failed.";
+      if (msg.includes("auth/unauthorized-domain")) {
+        setError(
+          "This preview hostname is not listed in Firebase Auth Authorized Domains yet. Use 'Launch Demo Sandbox (Full Access)' above, or sign in via Work Email & Password / raone-suwa-seva.web.app.",
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setPending(false);
     }
@@ -105,7 +112,7 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
       <motion.div
-        initial={{ opacity: 0, y: 10 }}
+        initial={{ opacity: 1, y: 0 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.18 }}
         className="w-full max-w-md"

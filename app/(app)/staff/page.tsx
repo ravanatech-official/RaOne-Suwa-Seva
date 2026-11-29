@@ -1,9 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { Edit3, FileSpreadsheet, ShieldCheck, UserCheck, UserX } from "lucide-react";
+import {
+  Edit3,
+  FileSpreadsheet,
+  Monitor,
+  ShieldCheck,
+  ShieldOff,
+  UserCheck,
+  UserX,
+} from "lucide-react";
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
+import { StepUpAuthModal } from "@/components/security-overlays";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { FIELD_LIMITS, UserProfile, UserRole } from "@/lib/pharmacy-types";
 import {
@@ -21,8 +30,16 @@ import {
 } from "@/components/ui";
 
 function StaffView() {
-  const { isAuthorized, profile, staff, updateStaffMember, recordCsvExport } =
-    usePharmacy();
+  const {
+    isAuthorized,
+    profile,
+    staff,
+    sessions,
+    settings,
+    updateStaffMember,
+    revokeStaffSession,
+    recordCsvExport,
+  } = usePharmacy();
   const [editing, setEditing] = useState<UserProfile | null>(null);
   const [pfno, setPfno] = useState("");
   const [firstName, setFirstName] = useState("");
@@ -32,8 +49,20 @@ function StaffView() {
   const [active, setActive] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [pendingStepUpAction, setPendingStepUpAction] = useState<{
+    label: string;
+    run: () => Promise<void>;
+  } | null>(null);
 
   const selfUid = profile?.uid;
+
+  async function executeWithOptionalStepUp(label: string, run: () => Promise<void>) {
+    if (settings.requireStepUpForSensitive) {
+      setPendingStepUpAction({ label, run });
+      return;
+    }
+    await run();
+  }
 
   function openEdit(member: UserProfile) {
     setEditing(member);
@@ -239,6 +268,76 @@ function StaffView() {
         )}
       </Card>
 
+      {/* Active Terminal Sessions & Remote Force-Logout */}
+      <Card className="mt-6">
+        <div className="flex items-center justify-between border-b border-[#11305c] px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Monitor className="h-4 w-4 text-brand-400" />
+            <h2 className="text-sm font-semibold text-sky-50">
+              Active Terminals &amp; Session Registry ({sessions.length})
+            </h2>
+          </div>
+          <span className="text-xs text-sky-300/70">
+            Remote kill-switch forces immediate terminal lock
+          </span>
+        </div>
+        {sessions.length === 0 ? (
+          <EmptyState message="No active terminal sessions recorded yet." />
+        ) : (
+          <Table>
+            <thead>
+              <tr>
+                <Th>Operator</Th>
+                <Th>Device &amp; Browser</Th>
+                <Th>Branch</Th>
+                <Th>Last Heartbeat</Th>
+                <Th>State</Th>
+                <Th className="text-right">Session Control</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.map((sess) => (
+                <tr key={sess.id} className="hover:bg-[#0b254b]/60">
+                  <Td>
+                    <p className="text-xs font-medium text-sky-50">{sess.userName}</p>
+                    <p className="text-[11px] text-sky-300/70">
+                      {sess.email} · {sess.role}
+                    </p>
+                  </Td>
+                  <Td className="font-mono text-xs text-sky-200">{sess.deviceLabel}</Td>
+                  <Td className="text-xs text-sky-300/80">{sess.branchName}</Td>
+                  <Td className="font-mono text-xs text-sky-300/75">
+                    {sess.lastActiveAt.toLocaleString()}
+                  </Td>
+                  <Td>
+                    <StatusText tone={sess.revoked ? "danger" : "success"}>
+                      {sess.revoked ? "Revoked" : "Active"}
+                    </StatusText>
+                  </Td>
+                  <Td className="text-right">
+                    {!sess.revoked && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void executeWithOptionalStepUp(
+                            `Revoke active terminal session for ${sess.userName}`,
+                            () => revokeStaffSession(sess.id, sess.userName),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/15"
+                      >
+                        <ShieldOff className="h-3.5 w-3.5" />
+                        Force Revoke
+                      </button>
+                    )}
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
+      </Card>
+
       <DialogModal
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
@@ -321,6 +420,17 @@ function StaffView() {
           </form>
         )}
       </DialogModal>
+
+      <StepUpAuthModal
+        open={Boolean(pendingStepUpAction)}
+        actionLabel={pendingStepUpAction?.label}
+        onCancel={() => setPendingStepUpAction(null)}
+        onVerified={() => {
+          const action = pendingStepUpAction;
+          setPendingStepUpAction(null);
+          if (action) void action.run();
+        }}
+      />
     </>
   );
 }

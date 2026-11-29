@@ -22,12 +22,16 @@ import {
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
   orderBy,
   query,
   Timestamp,
 } from "firebase/firestore";
+import { runAutonomousPharmacyScan } from "@/lib/agent-engine";
+import type { SanitizedTelemetryDigest } from "@/lib/ai-sanitizer";
 import type { FieldChange } from "@/lib/audit-diff";
+import { sha256HexSync } from "@/lib/crypto-audit";
 import {
   auth,
   ConnectionCheckStatus,
@@ -39,64 +43,121 @@ import {
 } from "@/lib/firebase";
 import {
   appendAuditEvent,
-  computeDrugsWithLiveStock,
-  ensureUserProfile,
-  isBootstrapEmail,
-  saveDrug as fsSaveDrug,
-  removeDrug as fsRemoveDrug,
-  saveSupplier as fsSaveSupplier,
-  removeSupplier as fsRemoveSupplier,
-  receiveStockBatch as fsReceiveStockBatch,
-  toggleStockQuarantine as fsToggleStockQuarantine,
-  removeStockBatch as fsRemoveStockBatch,
+  approveCashierShift as fsApproveCashierShift,
+  closeCashierShift as fsCloseCashierShift,
   completePosSale as fsCompletePosSale,
-  fetchSaleItems as fsFetchSaleItems,
+  completeStockTransfer as fsCompleteStockTransfer,
+  computeDrugsWithLiveStock,
   createCreditDebtor as fsCreateCreditDebtor,
-  recordDebtorRepayment as fsRecordDebtorRepayment,
-  updateStaffMember as fsUpdateStaffMember,
-  savePharmacySettings as fsSavePharmacySettings,
-  seedStarterPharmacyCatalog as fsSeedStarterPharmacyCatalog,
+  createPurchaseOrder as fsCreatePurchaseOrder,
+  createStockTransfer as fsCreateStockTransfer,
+  DEFAULT_MAIN_BRANCH_ID,
+  ensureUserProfile,
+  fetchSaleItems as fsFetchSaleItems,
+  heartbeatStaffSession,
   importDrugsBulk as fsImportDrugsBulk,
-  importSuppliersBulk as fsImportSuppliersBulk,
   importStocksBulk as fsImportStocksBulk,
+  importSuppliersBulk as fsImportSuppliersBulk,
+  isBootstrapEmail,
+  openCashierShift as fsOpenCashierShift,
+  type PosSaleInput,
+  processSaleReturn as fsProcessSaleReturn,
+  receivePurchaseOrderGrn as fsReceivePurchaseOrderGrn,
+  receiveStockBatch as fsReceiveStockBatch,
+  recordDebtorRepayment as fsRecordDebtorRepayment,
+  registerStaffSession,
+  removeDrug as fsRemoveDrug,
+  removeStockBatch as fsRemoveStockBatch,
+  removeSupplier as fsRemoveSupplier,
+  reviewAiProposal as fsReviewAiProposal,
+  revokeStaffSession as fsRevokeStaffSession,
+  saveAiProposalsBatch as fsSaveAiProposalsBatch,
+  saveBranch as fsSaveBranch,
+  saveDrug as fsSaveDrug,
+  savePharmacySettings as fsSavePharmacySettings,
+  saveSupplier as fsSaveSupplier,
+  seedStarterPharmacyCatalog as fsSeedStarterPharmacyCatalog,
+  setAuditChainHeadHash,
+  setConfiguredWebhookUrl,
+  toggleStockQuarantine as fsToggleStockQuarantine,
+  updatePurchaseOrderStatus as fsUpdatePurchaseOrderStatus,
+  updateStaffMember as fsUpdateStaffMember,
+  updateUserSecurityProfile as fsUpdateUserSecurityProfile,
+  upsertLoyaltyCustomer as fsUpsertLoyaltyCustomer,
 } from "@/lib/firestore-service";
 import {
   createInitialDemoState,
   DEMO_ACTOR,
   DEMO_PROFILE,
+  demoApproveCashierShift,
+  demoCloseCashierShift,
   demoCompletePosSale,
+  demoCompleteStockTransfer,
   demoCreateCreditDebtor,
+  demoCreatePurchaseOrder,
+  demoCreateStockTransfer,
   demoImportDrugsBulk,
   demoImportStocksBulk,
   demoImportSuppliersBulk,
   demoLogActivity,
+  demoOpenCashierShift,
+  demoProcessSaleReturn,
+  demoReceivePurchaseOrderGrn,
   demoReceiveStockBatch,
   demoRecordDebtorRepayment,
   demoRemoveDrug,
   demoRemoveStockBatch,
   demoRemoveSupplier,
+  demoReviewAiProposal,
+  demoRevokeSession,
+  demoSaveAiProposals,
+  demoSaveBranch,
   demoSaveDrug,
   demoSavePharmacySettings,
   demoSaveSupplier,
   demoToggleStockQuarantine,
+  demoUpdatePurchaseOrderStatus,
   demoUpdateStaffMember,
   type DemoSandboxState,
 } from "@/lib/demo-sandbox";
 import {
+  enqueueOfflineSale,
+  listOfflineSales,
+  type QueuedOfflineSale,
+  removeOfflineSale,
+} from "@/lib/offline-queue";
+import {
+  AiProposalRecord,
   AuditEventRecord,
+  BranchRecord,
+  ControlledRegisterRecord,
   DebtorRecord,
   DEFAULT_SETTINGS,
   DrugRecord,
   DrugWithLiveStock,
-  PaymentMethod,
+  LoyaltyCustomerRecord,
   PharmacySettings,
+  PurchaseOrderRecord,
+  PurchaseOrderStatus,
+  ReturnRecord,
   SaleItemRecord,
   SaleRecord,
+  ScheduleClass,
+  SessionRecord,
+  ShiftRecord,
   StockBatchRecord,
+  StockTransferRecord,
   SupplierRecord,
   UserProfile,
   UserRole,
 } from "@/lib/pharmacy-types";
+
+export interface JarvisCartQueueItem {
+  drugId: string;
+  drugName: string;
+  qty: number;
+  unit: string;
+}
 
 interface PharmacyContextValue {
   user: User | null;
@@ -112,6 +173,20 @@ interface PharmacyContextValue {
   refreshConnection: () => Promise<void>;
   enterDemoMode: () => void;
   resetDemoData: () => void;
+  // Network & Offline Sync
+  isOnline: boolean;
+  queuedSalesCount: number;
+  queuedSales: QueuedOfflineSale[];
+  syncOfflineSales: () => Promise<number>;
+  // Security & Session Control
+  isLocked: boolean;
+  sessionRevoked: boolean;
+  lockTerminal: () => void;
+  unlockTerminalWithPin: (pin: string) => boolean;
+  resumeUnlockedSession: () => void;
+  activeBranchId: string;
+  setActiveBranchId: (id: string) => void;
+  // Data Collections
   settings: PharmacySettings;
   drugs: DrugRecord[];
   drugsWithStock: DrugWithLiveStock[];
@@ -121,11 +196,28 @@ interface PharmacyContextValue {
   debtors: DebtorRecord[];
   auditEvents: AuditEventRecord[];
   staff: UserProfile[];
+  branches: BranchRecord[];
+  stockTransfers: StockTransferRecord[];
+  purchaseOrders: PurchaseOrderRecord[];
+  controlledRegister: ControlledRegisterRecord[];
+  returns: ReturnRecord[];
+  shifts: ShiftRecord[];
+  loyaltyCustomers: LoyaltyCustomerRecord[];
+  sessions: SessionRecord[];
+  aiProposals: AiProposalRecord[];
+  agentDigest: SanitizedTelemetryDigest;
+  // Global J.A.R.V.I.S Copilot State
+  jarvisOpen: boolean;
+  setJarvisOpen: (open: boolean) => void;
+  jarvisCartQueue: JarvisCartQueueItem[];
+  queueJarvisCartItems: (items: JarvisCartQueueItem[]) => void;
+  clearJarvisCartQueue: () => void;
   // Real-time Owner Change Alert & Unread Audit Feed
   unreadAuditCount: number;
   latestAlertEvent: AuditEventRecord | null;
   dismissAuditAlert: () => void;
   markAuditRead: () => void;
+  // Auth
   signInGoogle: () => Promise<void>;
   signInEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (
@@ -136,6 +228,7 @@ interface PharmacyContextValue {
   ) => Promise<{ verificationSent: boolean }>;
   resendVerification: () => Promise<void>;
   logout: () => Promise<void>;
+  // Core Operations
   saveDrug: (input: {
     id?: string;
     name: string;
@@ -146,6 +239,8 @@ interface PharmacyContextValue {
     unit: string;
     priceCents: number;
     reorderLevel: number;
+    isControlled?: boolean;
+    scheduleClass?: ScheduleClass;
   }) => Promise<void>;
   removeDrug: (drug: DrugWithLiveStock) => Promise<void>;
   saveSupplier: (input: {
@@ -161,6 +256,7 @@ interface PharmacyContextValue {
     drug: DrugRecord;
     supplier: SupplierRecord;
     batchNo?: string;
+    branchId?: string;
     quantity: number;
     buyingPriceCents: number;
     sellingPriceCents: number;
@@ -169,19 +265,17 @@ interface PharmacyContextValue {
   }) => Promise<void>;
   toggleStockQuarantine: (stock: StockBatchRecord) => Promise<void>;
   removeStockBatch: (stock: StockBatchRecord) => Promise<void>;
-  completePosSale: (input: {
-    items: { drugId: string; qty: number }[];
-    paidCents: number;
-    discountCents: number;
-    paymentMethod: PaymentMethod;
-    customerName?: string;
-    recordShortfallAsDebtor?: {
-      name: string;
-      phone: string;
-      dueDate?: Date | null;
-    };
-  }) => Promise<SaleRecord>;
+  completePosSale: (input: PosSaleInput) => Promise<SaleRecord>;
   fetchSaleItems: (saleId: string) => Promise<SaleItemRecord[]>;
+  processSaleReturn: (input: {
+    sale: SaleRecord;
+    drugId: string;
+    drugName: string;
+    quantity: number;
+    refundCents: number;
+    restocked: boolean;
+    reason: string;
+  }) => Promise<void>;
   createCreditDebtor: (input: {
     name: string;
     phone: string;
@@ -191,6 +285,62 @@ interface PharmacyContextValue {
     dueDate?: Date | null;
   }) => Promise<void>;
   recordDebtorRepayment: (debtorId: string, amountCents: number) => Promise<void>;
+  createPurchaseOrder: (input: {
+    supplier: SupplierRecord;
+    items: { drug: DrugRecord; orderedQty: number; unitCostCents: number }[];
+    notes?: string;
+    markOrdered?: boolean;
+  }) => Promise<void>;
+  updatePurchaseOrderStatus: (
+    po: PurchaseOrderRecord,
+    status: PurchaseOrderStatus,
+  ) => Promise<void>;
+  receivePurchaseOrderGrn: (
+    po: PurchaseOrderRecord,
+    grnLines: {
+      drug: DrugRecord;
+      supplier: SupplierRecord;
+      batchNo?: string;
+      branchId?: string;
+      quantity: number;
+      buyingPriceCents: number;
+      sellingPriceCents: number;
+      expiryDate: Date;
+    }[],
+  ) => Promise<void>;
+  saveBranch: (input: {
+    id?: string;
+    code: string;
+    name: string;
+    city?: string;
+    phone?: string;
+    active: boolean;
+  }) => Promise<void>;
+  createStockTransfer: (input: {
+    fromBranch: BranchRecord;
+    toBranch: BranchRecord;
+    drug: DrugRecord;
+    quantity: number;
+    notes?: string;
+  }) => Promise<void>;
+  completeStockTransfer: (
+    transfer: StockTransferRecord,
+    action: "COMPLETED" | "CANCELLED",
+  ) => Promise<void>;
+  openCashierShift: (
+    openingFloatCents: number,
+    branchId?: string,
+    notes?: string,
+  ) => Promise<void>;
+  closeCashierShift: (
+    shift: ShiftRecord,
+    expectedCashCents: number,
+    actualCashCents: number,
+    notes?: string,
+  ) => Promise<void>;
+  approveCashierShift: (shift: ShiftRecord) => Promise<void>;
+  upsertLoyaltyCustomer: (phone: string, name: string) => Promise<void>;
+  revokeStaffSession: (sessionId: string, targetUserName: string) => Promise<void>;
   updateStaffMember: (
     targetUid: string,
     updates: {
@@ -202,6 +352,10 @@ interface PharmacyContextValue {
       active: boolean;
     },
   ) => Promise<void>;
+  updateMySecurityProfile: (updates: {
+    totpEnabled?: boolean;
+    pin?: string;
+  }) => Promise<void>;
   savePharmacySettings: (next: PharmacySettings) => Promise<void>;
   seedStarterPharmacyCatalog: () => Promise<void>;
   importDrugsBulk: (
@@ -214,6 +368,8 @@ interface PharmacyContextValue {
       unit: string;
       priceCents: number;
       reorderLevel: number;
+      isControlled?: boolean;
+      scheduleClass?: ScheduleClass;
     }[],
   ) => Promise<number>;
   importSuppliersBulk: (
@@ -237,6 +393,9 @@ interface PharmacyContextValue {
     }[],
   ) => Promise<number>;
   recordCsvExport: (entity: string, rowCount: number) => Promise<void>;
+  runAutonomousScan: () => Promise<number>;
+  approveAiProposal: (proposal: AiProposalRecord) => Promise<void>;
+  dismissAiProposal: (proposal: AiProposalRecord) => Promise<void>;
 }
 
 const PharmacyContext = createContext<PharmacyContextValue | null>(null);
@@ -245,6 +404,28 @@ function toDate(val: unknown): Date {
   if (val instanceof Timestamp) return val.toDate();
   if (val instanceof Date) return val;
   return new Date();
+}
+
+function getDeviceLabel(): string {
+  if (typeof navigator === "undefined") return "POS Terminal";
+  const ua = navigator.userAgent;
+  const os = /Windows/i.test(ua)
+    ? "Windows"
+    : /Mac/i.test(ua)
+      ? "macOS"
+      : /Android/i.test(ua)
+        ? "Android"
+        : /iPhone|iPad/i.test(ua)
+          ? "iOS"
+          : "Linux";
+  const browser = /Edg\//i.test(ua)
+    ? "Edge"
+    : /Chrome\//i.test(ua)
+      ? "Chrome"
+      : /Safari\//i.test(ua)
+        ? "Safari"
+        : "Browser";
+  return `${os} · ${browser}`;
 }
 
 export function FirebaseProvider({ children }: { children: React.ReactNode }) {
@@ -262,6 +443,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [connectionDetail, setConnectionDetail] = useState<string | undefined>();
   const [listenerError, setListenerError] = useState<string | null>(null);
 
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
+  const [queuedSales, setQueuedSales] = useState<QueuedOfflineSale[]>([]);
+  const [isLocked, setIsLocked] = useState(false);
+  const [sessionRevoked, setSessionRevoked] = useState(false);
+  const [activeBranchId, setActiveBranchId] = useState<string>("ALL");
+
   const [settings, setSettings] = useState<PharmacySettings>(DEFAULT_SETTINGS);
   const [drugs, setDrugs] = useState<DrugRecord[]>([]);
   const [stocks, setStocks] = useState<StockBatchRecord[]>([]);
@@ -270,6 +459,17 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [debtors, setDebtors] = useState<DebtorRecord[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([]);
   const [staff, setStaff] = useState<UserProfile[]>([]);
+  const [branches, setBranches] = useState<BranchRecord[]>([]);
+  const [stockTransfers, setStockTransfers] = useState<StockTransferRecord[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>([]);
+  const [controlledRegister, setControlledRegister] = useState<ControlledRegisterRecord[]>([]);
+  const [returns, setReturns] = useState<ReturnRecord[]>([]);
+  const [shifts, setShifts] = useState<ShiftRecord[]>([]);
+  const [loyaltyCustomers, setLoyaltyCustomers] = useState<LoyaltyCustomerRecord[]>([]);
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [aiProposals, setAiProposals] = useState<AiProposalRecord[]>([]);
+  const [jarvisOpen, setJarvisOpen] = useState(false);
+  const [jarvisCartQueue, setJarvisCartQueue] = useState<JarvisCartQueueItem[]>([]);
 
   const [unreadAuditCount, setUnreadAuditCount] = useState(0);
   const [latestAlertEvent, setLatestAlertEvent] = useState<AuditEventRecord | null>(
@@ -277,6 +477,40 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   );
   const seenAuditIdsRef = useRef<Set<string> | null>(null);
   const loggedLoginUidRef = useRef<string | null>(null);
+  const sessionIdRef = useRef<string>("");
+  const lastActivityRef = useRef<number>(0);
+  const isDemoRef = useRef(false);
+
+  useEffect(() => {
+    isDemoRef.current = isDemo;
+  }, [isDemo]);
+
+  useEffect(() => {
+    if (!sessionIdRef.current) {
+      sessionIdRef.current = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    if (!lastActivityRef.current) {
+      lastActivityRef.current = Date.now();
+    }
+  }, []);
+
+  const refreshOfflineQueue = useCallback(async () => {
+    const items = await listOfflineSales();
+    setQueuedSales(items);
+    return items;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    listOfflineSales()
+      .then((items) => {
+        if (active) setQueuedSales(items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function clearListenerError() {
     setListenerError(null);
@@ -301,15 +535,28 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     setConnectionDetail(res.detail);
   }
 
-  function enterDemoMode() {
+  const DEMO_SESSION_KEY = "raone_demo_active";
+
+  const enterDemoMode = useCallback(() => {
     setListenerError(null);
+    setIsLocked(false);
+    setSessionRevoked(false);
     const init = createInitialDemoState();
+    isDemoRef.current = true;
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.setItem(DEMO_SESSION_KEY, "1");
+      } catch {
+        // Ignore storage errors
+      }
+    }
     seenAuditIdsRef.current = new Set(init.auditEvents.map((e) => e.id));
     setUnreadAuditCount(0);
     setLatestAlertEvent(null);
+    setActiveBranchId("ALL");
     setDemoState(init);
     setIsDemo(true);
-  }
+  }, []);
 
   function resetDemoData() {
     const init = createInitialDemoState();
@@ -341,7 +588,24 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    let settled = false;
+    const fallbackTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        if (
+          !isDemoRef.current &&
+          typeof window !== "undefined" &&
+          window.sessionStorage.getItem(DEMO_SESSION_KEY) === "1"
+        ) {
+          enterDemoMode();
+        }
+        setAuthReady(true);
+      }
+    }, 3500);
+
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      settled = true;
+      clearTimeout(fallbackTimer);
       setUser(nextUser);
       if (!nextUser) {
         setProfile(null);
@@ -352,15 +616,41 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         setDebtors([]);
         setAuditEvents([]);
         setStaff([]);
-        seenAuditIdsRef.current = null;
+        setBranches([]);
+        setStockTransfers([]);
+        setPurchaseOrders([]);
+        setControlledRegister([]);
+        setReturns([]);
+        setShifts([]);
+        setLoyaltyCustomers([]);
+        setSessions([]);
         loggedLoginUidRef.current = null;
-        setUnreadAuditCount(0);
-        setLatestAlertEvent(null);
+        const hasPersistedDemo =
+          typeof window !== "undefined" &&
+          window.sessionStorage.getItem(DEMO_SESSION_KEY) === "1";
+        if (!isDemoRef.current && hasPersistedDemo) {
+          enterDemoMode();
+        } else if (!isDemoRef.current) {
+          seenAuditIdsRef.current = null;
+          setUnreadAuditCount(0);
+          setLatestAlertEvent(null);
+          setIsLocked(false);
+          setSessionRevoked(false);
+        }
         setAuthReady(true);
         return;
       }
 
+      isDemoRef.current = false;
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem(DEMO_SESSION_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+      }
       setIsDemo(false);
+      setSessionRevoked(false);
 
       if (nextUser.email && nextUser.emailVerified) {
         try {
@@ -378,8 +668,11 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       }
       setAuthReady(true);
     });
-    return () => unsub();
-  }, []);
+    return () => {
+      clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, [enterDemoMode]);
 
   const isBootstrap = Boolean(user?.emailVerified && isBootstrapEmail(user?.email));
   const isRealAuthorized = Boolean(
@@ -393,7 +686,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     isDemo ||
     Boolean(isRealAuthorized && (isBootstrap || profile?.role === "MANAGER"));
 
-  // Record a lightweight USER_LOGIN audit event once per authenticated staff session
+  // Register active session + record login audit event + keep heartbeat alive
   useEffect(() => {
     if (isDemo || !isRealAuthorized || !user) return;
     if (loggedLoginUidRef.current === user.uid) return;
@@ -402,7 +695,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     const actorName = profile
       ? `${profile.firstName} ${profile.lastName}`
       : user.displayName || user.email || "Staff";
-    const roleLabel = isManager ? "MANAGER" : profile?.role || "PHARMACIST";
+    const roleLabel: UserRole = isManager ? "MANAGER" : profile?.role || "PHARMACIST";
 
     appendAuditEvent(
       { uid: user.uid, name: actorName },
@@ -416,12 +709,26 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           { field: "email", before: "—", after: user.email || "SSO" },
         ],
       },
-    ).catch(() => {
-      // Non-blocking audit beacon on login
-    });
-  }, [isDemo, isRealAuthorized, user, profile, isManager]);
+    ).catch(() => {});
 
-  // Attach real-time Firestore listeners only for verified non-demo production sessions
+    registerStaffSession({
+      sessionId: sessionIdRef.current,
+      uid: user.uid,
+      userName: actorName,
+      email: user.email || "staff@ravanatech.local",
+      role: roleLabel,
+      deviceLabel: getDeviceLabel(),
+      branchName: settings.branchName || DEFAULT_SETTINGS.branchName,
+    }).catch(() => {});
+
+    const hb = setInterval(() => {
+      heartbeatStaffSession(sessionIdRef.current).catch(() => {});
+    }, 120_000);
+
+    return () => clearInterval(hb);
+  }, [isDemo, isRealAuthorized, user, profile, isManager, settings.branchName]);
+
+  // Attach real-time Firestore listeners for verified production sessions
   useEffect(() => {
     if (isDemo || !isRealAuthorized || !user) return;
 
@@ -443,6 +750,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
               role: d.role,
               phone: d.phone,
               active: d.active,
+              totpEnabled: Boolean(d.totpEnabled),
+              pinHash: d.pinHash,
               createdAt: toDate(d.createdAt),
               updatedAt: toDate(d.updatedAt),
             });
@@ -454,18 +763,40 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
+        doc(db, "sessions", sessionIdRef.current),
+        (snap) => {
+          if (snap.exists() && snap.data().revoked === true) {
+            setSessionRevoked(true);
+            setIsLocked(true);
+          }
+        },
+        () => {
+          // Ignore if session doc hasn't settled yet
+        },
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
         doc(db, "settings", "pharmacy"),
         (snap) => {
           if (snap.exists()) {
             const d = snap.data();
-            setSettings({
+            const nextSettings: PharmacySettings = {
               companyName: d.companyName || DEFAULT_SETTINGS.companyName,
               appName: d.appName || DEFAULT_SETTINGS.appName,
               currency: d.currency || DEFAULT_SETTINGS.currency,
               branchName: d.branchName || DEFAULT_SETTINGS.branchName,
               lowStockThreshold: d.lowStockThreshold ?? DEFAULT_SETTINGS.lowStockThreshold,
               expiryAlertDays: d.expiryAlertDays ?? DEFAULT_SETTINGS.expiryAlertDays,
-            });
+              idleTimeoutMinutes: d.idleTimeoutMinutes ?? DEFAULT_SETTINGS.idleTimeoutMinutes,
+              maxDiscountPct: d.maxDiscountPct ?? DEFAULT_SETTINGS.maxDiscountPct,
+              requireStepUpForSensitive: Boolean(d.requireStepUpForSensitive),
+              webhookUrl: d.webhookUrl || "",
+              loyaltyEarnRate: d.loyaltyEarnRate ?? DEFAULT_SETTINGS.loyaltyEarnRate,
+            };
+            setSettings(nextSettings);
+            setConfiguredWebhookUrl(nextSettings.webhookUrl);
           }
         },
         (error) => reportSnapshotError(error, OperationType.GET, "settings/pharmacy"),
@@ -489,6 +820,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 unit: d.unit,
                 price: d.price,
                 reorderLevel: d.reorderLevel ?? 10,
+                isControlled: Boolean(d.isControlled),
+                scheduleClass: d.scheduleClass,
                 createdBy: d.createdBy,
                 createdAt: toDate(d.createdAt),
                 updatedAt: toDate(d.updatedAt),
@@ -514,6 +847,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 supplierId: d.supplierId,
                 supplierName: d.supplierName,
                 batchNo: d.batchNo,
+                branchId: d.branchId,
                 quantity: d.quantity,
                 remaining: d.remaining,
                 buyingPrice: d.buyingPrice,
@@ -572,6 +906,13 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 balance: d.balance,
                 paymentMethod: d.paymentMethod || "CASH",
                 customerName: d.customerName,
+                branchId: d.branchId,
+                loyaltyPhone: d.loyaltyPhone,
+                loyaltyPointsEarned: d.loyaltyPointsEarned,
+                loyaltyPointsRedeemed: d.loyaltyPointsRedeemed,
+                insuranceProvider: d.insuranceProvider,
+                insurancePolicyNo: d.insurancePolicyNo,
+                insuranceClaimCents: d.insuranceClaimCents,
                 itemCount: d.itemCount ?? 0,
                 soldBy: d.soldBy,
                 soldByName: d.soldByName || "Staff",
@@ -613,7 +954,230 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       ),
     );
 
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "branches"), orderBy("createdAt", "asc")),
+        (snap) => {
+          setBranches(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                code: d.code,
+                name: d.name,
+                city: d.city,
+                phone: d.phone,
+                active: Boolean(d.active),
+                createdBy: d.createdBy,
+                createdAt: toDate(d.createdAt),
+                updatedAt: toDate(d.updatedAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "branches"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "stockTransfers"), orderBy("createdAt", "desc")),
+        (snap) => {
+          setStockTransfers(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                fromBranchId: d.fromBranchId,
+                fromBranchName: d.fromBranchName,
+                toBranchId: d.toBranchId,
+                toBranchName: d.toBranchName,
+                drugId: d.drugId,
+                drugName: d.drugName,
+                quantity: d.quantity,
+                status: d.status,
+                notes: d.notes,
+                createdBy: d.createdBy,
+                createdByName: d.createdByName,
+                createdAt: toDate(d.createdAt),
+                updatedAt: toDate(d.updatedAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "stockTransfers"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "controlledRegister"), orderBy("createdAt", "desc")),
+        (snap) => {
+          setControlledRegister(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                saleSerial: d.saleSerial,
+                drugId: d.drugId,
+                drugName: d.drugName,
+                scheduleClass: d.scheduleClass,
+                quantity: d.quantity,
+                unit: d.unit,
+                patientName: d.patientName,
+                patientIdNo: d.patientIdNo,
+                doctorRegNo: d.doctorRegNo,
+                prescriptionRef: d.prescriptionRef,
+                dispensedBy: d.dispensedBy,
+                dispensedByName: d.dispensedByName,
+                createdAt: toDate(d.createdAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "controlledRegister"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "returns"), orderBy("createdAt", "desc")),
+        (snap) => {
+          setReturns(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                creditNoteNo: d.creditNoteNo,
+                saleId: d.saleId,
+                saleSerial: d.saleSerial,
+                drugId: d.drugId,
+                drugName: d.drugName,
+                quantity: d.quantity,
+                refundCents: d.refundCents,
+                restocked: Boolean(d.restocked),
+                reason: d.reason,
+                processedBy: d.processedBy,
+                processedByName: d.processedByName,
+                createdAt: toDate(d.createdAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "returns"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "shifts"), orderBy("openedAt", "desc")),
+        (snap) => {
+          setShifts(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                branchId: d.branchId,
+                cashierUid: d.cashierUid,
+                cashierName: d.cashierName,
+                openingFloatCents: d.openingFloatCents,
+                expectedCashCents: d.expectedCashCents,
+                actualCashCents: d.actualCashCents,
+                varianceCents: d.varianceCents,
+                status: d.status,
+                notes: d.notes,
+                managerApprovedBy: d.managerApprovedBy,
+                openedAt: toDate(d.openedAt),
+                closedAt: d.closedAt ? toDate(d.closedAt) : null,
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "shifts"),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "loyaltyCustomers"), orderBy("updatedAt", "desc")),
+        (snap) => {
+          setLoyaltyCustomers(
+            snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: docSnap.id,
+                phone: d.phone,
+                name: d.name,
+                points: d.points ?? 0,
+                lifetimeSpendCents: d.lifetimeSpendCents ?? 0,
+                visits: d.visits ?? 0,
+                createdBy: d.createdBy,
+                createdAt: toDate(d.createdAt),
+                updatedAt: toDate(d.updatedAt),
+              };
+            }),
+          );
+        },
+        (error) => reportSnapshotError(error, OperationType.LIST, "loyaltyCustomers"),
+      ),
+    );
+
     if (isManager) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "purchaseOrders"), orderBy("createdAt", "desc")),
+          (snap) => {
+            setPurchaseOrders(
+              snap.docs.map((docSnap) => {
+                const d = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  poNumber: d.poNumber,
+                  supplierId: d.supplierId,
+                  supplierName: d.supplierName,
+                  status: d.status,
+                  itemsCount: d.itemsCount,
+                  totalCostCents: d.totalCostCents,
+                  itemsSummary: d.itemsSummary,
+                  notes: d.notes,
+                  createdBy: d.createdBy,
+                  createdByName: d.createdByName,
+                  createdAt: toDate(d.createdAt),
+                  updatedAt: toDate(d.updatedAt),
+                };
+              }),
+            );
+          },
+          (error) => reportSnapshotError(error, OperationType.LIST, "purchaseOrders"),
+        ),
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "sessions"), orderBy("lastActiveAt", "desc")),
+          (snap) => {
+            setSessions(
+              snap.docs.map((docSnap) => {
+                const d = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  uid: d.uid,
+                  userName: d.userName,
+                  email: d.email,
+                  role: d.role,
+                  deviceLabel: d.deviceLabel,
+                  branchName: d.branchName,
+                  revoked: Boolean(d.revoked),
+                  lastActiveAt: toDate(d.lastActiveAt),
+                  createdAt: toDate(d.createdAt),
+                };
+              }),
+            );
+          },
+          (error) => reportSnapshotError(error, OperationType.LIST, "sessions"),
+        ),
+      );
+
       unsubs.push(
         onSnapshot(
           query(collection(db, "auditEvents"), orderBy("createdAt", "desc")),
@@ -629,10 +1193,16 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                 entity: d.entity,
                 target: d.target,
                 changes: d.changes,
+                prevHash: d.prevHash,
+                entryHash: d.entryHash,
                 createdAt: toDate(d.createdAt),
               };
             });
             setAuditEvents(list);
+            const newestChained = list.find((e) => Boolean(e.entryHash));
+            if (newestChained?.entryHash) {
+              setAuditChainHeadHash(newestChained.entryHash);
+            }
 
             if (seenAuditIdsRef.current === null) {
               seenAuditIdsRef.current = new Set(list.map((e) => e.id));
@@ -669,6 +1239,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
                   role: d.role,
                   phone: d.phone,
                   active: Boolean(d.active),
+                  totpEnabled: Boolean(d.totpEnabled),
+                  pinHash: d.pinHash,
                   createdAt: toDate(d.createdAt),
                   updatedAt: toDate(d.updatedAt),
                 };
@@ -676,6 +1248,36 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             );
           },
           (error) => reportSnapshotError(error, OperationType.LIST, "users"),
+        ),
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, "aiProposals"), orderBy("createdAt", "desc"), limit(50)),
+          (snap) => {
+            setAiProposals(
+              snap.docs.map((docSnap) => {
+                const d = docSnap.data();
+                return {
+                  id: docSnap.id,
+                  proposalKey: d.proposalKey,
+                  type: d.type,
+                  severity: d.severity,
+                  title: d.title,
+                  summary: d.summary,
+                  recommendedAction: d.recommendedAction,
+                  payloadJson: d.payloadJson,
+                  status: d.status,
+                  createdBy: d.createdBy,
+                  createdByName: d.createdByName || "Autonomous Agent",
+                  reviewedByName: d.reviewedByName,
+                  createdAt: toDate(d.createdAt),
+                  updatedAt: toDate(d.updatedAt),
+                };
+              }),
+            );
+          },
+          (error) => reportSnapshotError(error, OperationType.LIST, "aiProposals"),
         ),
       );
     }
@@ -713,19 +1315,193 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const effectiveDebtors = isDemo ? demoState.debtors : debtors;
   const effectiveAuditEvents = isDemo ? demoState.auditEvents : auditEvents;
   const effectiveStaff = isDemo ? demoState.staff : staff;
+  const effectiveBranches = useMemo(() => {
+    if (isDemo) return demoState.branches;
+    if (branches.length > 0) return branches;
+    return [
+      {
+        id: DEFAULT_MAIN_BRANCH_ID,
+        code: "MAIN-01",
+        name: settings.branchName || DEFAULT_SETTINGS.branchName,
+        active: true,
+        createdBy: "system",
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      } satisfies BranchRecord,
+    ];
+  }, [isDemo, demoState.branches, branches, settings.branchName]);
+  const effectiveTransfers = isDemo ? demoState.stockTransfers : stockTransfers;
+  const effectivePurchaseOrders = isDemo ? demoState.purchaseOrders : purchaseOrders;
+  const effectiveControlledRegister = isDemo
+    ? demoState.controlledRegister
+    : controlledRegister;
+  const effectiveReturns = isDemo ? demoState.returns : returns;
+  const effectiveShifts = isDemo ? demoState.shifts : shifts;
+  const effectiveLoyaltyCustomers = isDemo ? demoState.loyaltyCustomers : loyaltyCustomers;
+  const effectiveSessions = isDemo ? demoState.sessions : sessions;
+  const effectiveAiProposals = isDemo ? demoState.aiProposals : aiProposals;
 
   const drugsWithStock = useMemo(
-    () => computeDrugsWithLiveStock(effectiveDrugs, effectiveStocks),
-    [effectiveDrugs, effectiveStocks],
+    () => computeDrugsWithLiveStock(effectiveDrugs, effectiveStocks, activeBranchId),
+    [effectiveDrugs, effectiveStocks, activeBranchId],
   );
 
-  function getActor(): { uid: string; name: string } {
+  const agentScanSnapshot = useMemo(
+    () =>
+      runAutonomousPharmacyScan({
+        settings: effectiveSettings,
+        drugsWithStock,
+        stocks: effectiveStocks,
+        suppliers: effectiveSuppliers,
+        sales: effectiveSales,
+        debtors: effectiveDebtors,
+        purchaseOrders: effectivePurchaseOrders,
+        returns: effectiveReturns,
+        shifts: effectiveShifts,
+        branches: effectiveBranches,
+        auditEvents: effectiveAuditEvents,
+        existingPendingKeys: new Set(
+          effectiveAiProposals
+            .filter((p) => p.status === "PENDING")
+            .map((p) => p.proposalKey),
+        ),
+      }),
+    [
+      effectiveSettings,
+      drugsWithStock,
+      effectiveStocks,
+      effectiveSuppliers,
+      effectiveSales,
+      effectiveDebtors,
+      effectivePurchaseOrders,
+      effectiveReturns,
+      effectiveShifts,
+      effectiveBranches,
+      effectiveAuditEvents,
+      effectiveAiProposals,
+    ],
+  );
+
+  const getActor = useCallback((): { uid: string; name: string } => {
     if (isDemo) return DEMO_ACTOR;
     if (!user) throw new Error("Authentication required.");
     const name = profile
       ? `${profile.firstName} ${profile.lastName}`
       : user.displayName || user.email || "Staff";
     return { uid: user.uid, name };
+  }, [isDemo, user, profile]);
+
+  const syncOfflineSales = useCallback(async (): Promise<number> => {
+    if (isDemo || !user) return 0;
+    const list = await listOfflineSales();
+    let synced = 0;
+    for (const q of list) {
+      try {
+        await fsCompletePosSale(getActor(), {
+          items: q.items,
+          paidCents: q.paidCents,
+          discountCents: q.discountCents,
+          paymentMethod: q.paymentMethod,
+          customerName: q.customerName,
+          branchId: q.branchId,
+          loyaltyPhone: q.loyaltyPhone,
+          loyaltyPointsRedeemed: q.loyaltyRedeemPoints,
+          loyaltyEarnRate: effectiveSettings.loyaltyEarnRate ?? 1,
+          insuranceProvider: q.insuranceProvider,
+          insurancePolicyNo: q.insurancePolicyNo,
+          insuranceClaimCents: q.insuranceClaimCents,
+          controlledCompliance:
+            q.controlledDoctorRegNo && q.controlledRxRef && q.controlledPatientIdNo
+              ? {
+                  patientName: q.customerName || "Patient",
+                  patientIdNo: q.controlledPatientIdNo,
+                  doctorRegNo: q.controlledDoctorRegNo,
+                  prescriptionRef: q.controlledRxRef,
+                }
+              : undefined,
+          recordShortfallAsDebtor: q.recordShortfallAsDebtor
+            ? {
+                name: q.recordShortfallAsDebtor.name,
+                phone: q.recordShortfallAsDebtor.phone,
+                dueDate: q.recordShortfallAsDebtor.dueDateIso
+                  ? new Date(q.recordShortfallAsDebtor.dueDateIso)
+                  : null,
+              }
+            : undefined,
+        });
+        await removeOfflineSale(q.localId);
+        synced += 1;
+      } catch {
+        // Leave in queue if still failing
+      }
+    }
+    await refreshOfflineQueue();
+    return synced;
+  }, [isDemo, user, getActor, effectiveSettings.loyaltyEarnRate, refreshOfflineQueue]);
+
+  // Network online/offline watcher & automatic queue sync
+  useEffect(() => {
+    function handleOnline() {
+      setIsOnline(true);
+      syncOfflineSales().catch(() => {});
+    }
+    function handleOffline() {
+      setIsOnline(false);
+    }
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [syncOfflineSales]);
+
+  // Idle Auto Screen-Lock timer
+  useEffect(() => {
+    if (!isAuthorized || isLocked) return;
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener("pointerdown", markActive, { passive: true });
+    window.addEventListener("keydown", markActive, { passive: true });
+
+    const timeoutMs =
+      Math.max(1, effectiveSettings.idleTimeoutMinutes ?? 15) * 60_000;
+    const timer = setInterval(() => {
+      if (!isDemo && Date.now() - lastActivityRef.current >= timeoutMs) {
+        setIsLocked(true);
+      }
+    }, 15_000);
+
+    return () => {
+      window.removeEventListener("pointerdown", markActive);
+      window.removeEventListener("keydown", markActive);
+      clearInterval(timer);
+    };
+  }, [isAuthorized, isDemo, isLocked, effectiveSettings.idleTimeoutMinutes]);
+
+  function lockTerminal() {
+    setIsLocked(true);
+  }
+
+  function unlockTerminalWithPin(pin: string): boolean {
+    const clean = pin.trim();
+    if (!clean) return false;
+    const hash = sha256HexSync(clean);
+    if (effectiveProfile?.pinHash && hash === effectiveProfile.pinHash) {
+      lastActivityRef.current = Date.now();
+      setIsLocked(false);
+      return true;
+    }
+    return false;
+  }
+
+  function resumeUnlockedSession() {
+    if (sessionRevoked) return;
+    if (!effectiveProfile?.pinHash) {
+      lastActivityRef.current = Date.now();
+      setIsLocked(false);
+    }
   }
 
   async function signInGoogle() {
@@ -757,7 +1533,17 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function logout() {
+    isDemoRef.current = false;
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem(DEMO_SESSION_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setIsDemo(false);
+    setIsLocked(false);
+    setSessionRevoked(false);
     setUnreadAuditCount(0);
     setLatestAlertEvent(null);
     if (auth.currentUser) {
@@ -826,15 +1612,123 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     await fsRemoveStockBatch(getActor(), stock);
   }
 
-  async function completePosSale(
-    input: Parameters<PharmacyContextValue["completePosSale"]>[0],
-  ): Promise<SaleRecord> {
+  async function completePosSale(input: PosSaleInput): Promise<SaleRecord> {
+    const withPolicy: PosSaleInput = {
+      ...input,
+      branchId: input.branchId || activeBranchId,
+      loyaltyEarnRate: effectiveSettings.loyaltyEarnRate ?? 1,
+    };
+
     if (isDemo) {
-      const result = demoCompletePosSale(demoState, input);
+      const subtotal = withPolicy.items.reduce((sum, item) => {
+        const d = demoState.drugs.find((x) => x.id === item.drugId);
+        return sum + (d ? d.price * item.qty : 0);
+      }, 0);
+      const maxPct = effectiveSettings.maxDiscountPct ?? 25;
+      const capCents = Math.floor((subtotal * maxPct) / 100);
+      if (withPolicy.discountCents > capCents) {
+        throw new Error(
+          `Discount exceeds configured security policy cap of ${maxPct}% (${capCents} cents).`,
+        );
+      }
+      const result = demoCompletePosSale(demoState, withPolicy);
       setDemoState(result.nextState);
       return result.sale;
     }
-    return fsCompletePosSale(getActor(), input);
+
+    // If offline in production, store in IndexedDB queue and return provisional offline receipt
+    if (!isOnline) {
+      const localId = `off_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      await enqueueOfflineSale({
+        localId,
+        queuedAtIso: new Date().toISOString(),
+        branchId: withPolicy.branchId,
+        items: withPolicy.items,
+        paidCents: withPolicy.paidCents,
+        discountCents: withPolicy.discountCents,
+        paymentMethod: withPolicy.paymentMethod,
+        customerName: withPolicy.customerName,
+        loyaltyPhone: withPolicy.loyaltyPhone,
+        loyaltyRedeemPoints: withPolicy.loyaltyPointsRedeemed,
+        insuranceProvider: withPolicy.insuranceProvider,
+        insurancePolicyNo: withPolicy.insurancePolicyNo,
+        insuranceClaimCents: withPolicy.insuranceClaimCents,
+        controlledPatientIdNo: withPolicy.controlledCompliance?.patientIdNo,
+        controlledDoctorRegNo: withPolicy.controlledCompliance?.doctorRegNo,
+        controlledRxRef: withPolicy.controlledCompliance?.prescriptionRef,
+        recordShortfallAsDebtor: withPolicy.recordShortfallAsDebtor
+          ? {
+              name: withPolicy.recordShortfallAsDebtor.name,
+              phone: withPolicy.recordShortfallAsDebtor.phone,
+              dueDateIso: withPolicy.recordShortfallAsDebtor.dueDate
+                ? withPolicy.recordShortfallAsDebtor.dueDate.toISOString()
+                : null,
+            }
+          : undefined,
+      });
+      await refreshOfflineQueue();
+
+      const receiptItems: SaleItemRecord[] = withPolicy.items.map((it, idx) => {
+        const d = effectiveDrugs.find((x) => x.id === it.drugId);
+        return {
+          id: `off_si_${idx}`,
+          drugId: it.drugId,
+          drugName: d?.name || "Medicine",
+          quantity: it.qty,
+          price: d?.price ?? 0,
+          unit: d?.unit || "units",
+        };
+      });
+      const total = receiptItems.reduce((s, r) => s + r.price * r.quantity, 0);
+      const actor = getActor();
+      return {
+        id: localId,
+        serial: `OFFLINE-${Date.now().toString(36).toUpperCase()}`,
+        total,
+        paid: withPolicy.paidCents,
+        discount: withPolicy.discountCents,
+        balance: withPolicy.paidCents + withPolicy.discountCents - total,
+        paymentMethod: withPolicy.paymentMethod,
+        customerName: withPolicy.customerName,
+        itemCount: receiptItems.length,
+        soldBy: actor.uid,
+        soldByName: actor.name,
+        createdAt: new Date(),
+        items: receiptItems,
+      };
+    }
+
+    // Online Production Server-Side Pre-Flight Verification
+    if (auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken();
+      const verifyItems = withPolicy.items.map((it) => {
+        const d = effectiveDrugs.find((x) => x.id === it.drugId);
+        return {
+          drugId: it.drugId,
+          qty: it.qty,
+          unitPriceCents: d?.price ?? 1,
+        };
+      });
+      const preflight = await fetch("/api/pos/verify", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          items: verifyItems,
+          discountCents: withPolicy.discountCents,
+          paidCents: withPolicy.paidCents,
+          maxDiscountPct: effectiveSettings.maxDiscountPct ?? 25,
+        }),
+      });
+      if (!preflight.ok) {
+        const errBody = (await preflight.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || "Server POS verification rejected this sale.");
+      }
+    }
+
+    return fsCompletePosSale(getActor(), withPolicy);
   }
 
   const fetchSaleItems = useCallback(
@@ -846,6 +1740,19 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     },
     [isDemo, demoState.saleItemsById],
   );
+
+  async function processSaleReturn(
+    input: Parameters<PharmacyContextValue["processSaleReturn"]>[0],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoProcessSaleReturn(prev, input));
+      return;
+    }
+    await fsProcessSaleReturn(getActor(), isManager, {
+      ...input,
+      stocks: effectiveStocks,
+    });
+  }
 
   async function createCreditDebtor(
     input: Parameters<PharmacyContextValue["createCreditDebtor"]>[0],
@@ -865,6 +1772,148 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     await fsRecordDebtorRepayment(getActor(), debtorId, amountCents);
   }
 
+  async function createPurchaseOrder(
+    input: Parameters<PharmacyContextValue["createPurchaseOrder"]>[0],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoCreatePurchaseOrder(prev, input));
+      return;
+    }
+    await fsCreatePurchaseOrder(getActor(), input);
+  }
+
+  async function updatePurchaseOrderStatus(
+    po: PurchaseOrderRecord,
+    status: PurchaseOrderStatus,
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoUpdatePurchaseOrderStatus(prev, po, status));
+      return;
+    }
+    await fsUpdatePurchaseOrderStatus(getActor(), po, status);
+  }
+
+  async function receivePurchaseOrderGrn(
+    po: PurchaseOrderRecord,
+    grnLines: Parameters<PharmacyContextValue["receivePurchaseOrderGrn"]>[1],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoReceivePurchaseOrderGrn(prev, po, grnLines));
+      return;
+    }
+    await fsReceivePurchaseOrderGrn(getActor(), po, grnLines);
+  }
+
+  async function saveBranch(
+    input: Parameters<PharmacyContextValue["saveBranch"]>[0],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoSaveBranch(prev, input));
+      return;
+    }
+    await fsSaveBranch(getActor(), input);
+  }
+
+  async function createStockTransfer(
+    input: Parameters<PharmacyContextValue["createStockTransfer"]>[0],
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoCreateStockTransfer(prev, input));
+      return;
+    }
+    await fsCreateStockTransfer(getActor(), input);
+  }
+
+  async function completeStockTransfer(
+    transfer: StockTransferRecord,
+    action: "COMPLETED" | "CANCELLED",
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoCompleteStockTransfer(prev, transfer, action));
+      return;
+    }
+    await fsCompleteStockTransfer(getActor(), transfer, action, effectiveStocks);
+  }
+
+  async function openCashierShift(
+    openingFloatCents: number,
+    branchId?: string,
+    notes?: string,
+  ) {
+    if (isDemo) {
+      setDemoState((prev) => demoOpenCashierShift(prev, openingFloatCents, branchId, notes));
+      return;
+    }
+    await fsOpenCashierShift(getActor(), openingFloatCents, branchId, notes);
+  }
+
+  async function closeCashierShift(
+    shift: ShiftRecord,
+    expectedCashCents: number,
+    actualCashCents: number,
+    notes?: string,
+  ) {
+    if (isDemo) {
+      setDemoState((prev) =>
+        demoCloseCashierShift(prev, shift, expectedCashCents, actualCashCents, notes),
+      );
+      return;
+    }
+    await fsCloseCashierShift(getActor(), shift, expectedCashCents, actualCashCents, notes);
+  }
+
+  async function approveCashierShift(shift: ShiftRecord) {
+    if (isDemo) {
+      setDemoState((prev) => demoApproveCashierShift(prev, shift));
+      return;
+    }
+    await fsApproveCashierShift(getActor(), shift);
+  }
+
+  async function upsertLoyaltyCustomer(phone: string, name: string) {
+    if (isDemo) {
+      const cleanPhone = phone.trim();
+      setDemoState((prev) => {
+        const exists = prev.loyaltyCustomers.some((c) => c.phone === cleanPhone);
+        if (exists) {
+          return {
+            ...prev,
+            loyaltyCustomers: prev.loyaltyCustomers.map((c) =>
+              c.phone === cleanPhone ? { ...c, name: name.trim(), updatedAt: new Date() } : c,
+            ),
+          };
+        }
+        return {
+          ...prev,
+          loyaltyCustomers: [
+            {
+              id: `demo_cust_${Date.now().toString(36)}`,
+              phone: cleanPhone,
+              name: name.trim(),
+              points: 0,
+              lifetimeSpendCents: 0,
+              visits: 0,
+              createdBy: DEMO_ACTOR.uid,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+            ...prev.loyaltyCustomers,
+          ],
+        };
+      });
+      return;
+    }
+    await fsUpsertLoyaltyCustomer(getActor(), phone, name);
+  }
+
+  async function revokeStaffSession(sessionId: string, targetUserName: string) {
+    if (isDemo) {
+      setDemoState((prev) => demoRevokeSession(prev, sessionId, targetUserName));
+      return;
+    }
+    await fsRevokeStaffSession(getActor(), sessionId, targetUserName);
+  }
+
   async function updateStaffMember(
     targetUid: string,
     updates: Parameters<PharmacyContextValue["updateStaffMember"]>[1],
@@ -874,6 +1923,41 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     await fsUpdateStaffMember(getActor(), targetUid, updates);
+  }
+
+  async function updateMySecurityProfile(updates: {
+    totpEnabled?: boolean;
+    pin?: string;
+  }) {
+    const pinHash = updates.pin ? sha256HexSync(updates.pin.trim()) : undefined;
+    if (isDemo) {
+      setDemoState((prev) => ({
+        ...prev,
+        staff: prev.staff.map((m) =>
+          m.uid === DEMO_ACTOR.uid
+            ? {
+                ...m,
+                ...(typeof updates.totpEnabled === "boolean"
+                  ? { totpEnabled: updates.totpEnabled }
+                  : {}),
+                ...(pinHash ? { pinHash } : {}),
+                updatedAt: new Date(),
+              }
+            : m,
+        ),
+        auditEvents: [
+          ...prev.auditEvents,
+        ],
+      }));
+      if (updates.totpEnabled !== undefined) DEMO_PROFILE.totpEnabled = updates.totpEnabled;
+      if (pinHash) DEMO_PROFILE.pinHash = pinHash;
+      return;
+    }
+    if (!user) throw new Error("Authentication required.");
+    await fsUpdateUserSecurityProfile(getActor(), user.uid, {
+      totpEnabled: updates.totpEnabled,
+      pinHash,
+    });
   }
 
   async function savePharmacySettings(next: PharmacySettings) {
@@ -950,6 +2034,122 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const queueJarvisCartItems = useCallback((items: JarvisCartQueueItem[]) => {
+    if (items.length === 0) return;
+    setJarvisCartQueue((prev) => [...prev, ...items]);
+  }, []);
+
+  const clearJarvisCartQueue = useCallback(() => {
+    setJarvisCartQueue([]);
+  }, []);
+
+  async function runAutonomousScan(): Promise<number> {
+    const scan = runAutonomousPharmacyScan({
+      settings: effectiveSettings,
+      drugsWithStock,
+      stocks: effectiveStocks,
+      suppliers: effectiveSuppliers,
+      sales: effectiveSales,
+      debtors: effectiveDebtors,
+      purchaseOrders: effectivePurchaseOrders,
+      returns: effectiveReturns,
+      shifts: effectiveShifts,
+      branches: effectiveBranches,
+      auditEvents: effectiveAuditEvents,
+      existingPendingKeys: new Set(
+        effectiveAiProposals
+          .filter((p) => p.status === "PENDING")
+          .map((p) => p.proposalKey),
+      ),
+    });
+
+    if (isDemo) {
+      let createdCount = 0;
+      setDemoState((prev) => {
+        const res = demoSaveAiProposals(prev, scan.proposals);
+        createdCount = res.createdCount;
+        return res.nextState;
+      });
+      return createdCount;
+    }
+
+    return fsSaveAiProposalsBatch(getActor(), scan.proposals, effectiveAiProposals);
+  }
+
+  async function approveAiProposal(proposal: AiProposalRecord): Promise<void> {
+    if (proposal.status !== "PENDING") return;
+
+    try {
+      const payload = JSON.parse(proposal.payloadJson || "{}") as Record<string, unknown>;
+      if (proposal.type === "PO_DRAFT") {
+        const supplierId = String(payload.supplierId || "");
+        const supplier =
+          effectiveSuppliers.find((s) => s.id === supplierId) ?? effectiveSuppliers[0];
+        const rawItems = Array.isArray(payload.items) ? payload.items : [];
+        const resolvedItems = rawItems
+          .map((raw) => {
+            const it = raw as {
+              drugId?: string;
+              orderedQty?: number;
+              unitCostCents?: number;
+            };
+            const drug = effectiveDrugs.find((d) => d.id === it.drugId);
+            if (!drug) return null;
+            return {
+              drug,
+              orderedQty: Math.max(1, Math.round(Number(it.orderedQty) || 10)),
+              unitCostCents: Math.max(0, Math.round(Number(it.unitCostCents) || 0)),
+            };
+          })
+          .filter((x): x is { drug: DrugRecord; orderedQty: number; unitCostCents: number } => Boolean(x));
+
+        if (supplier && resolvedItems.length > 0) {
+          await createPurchaseOrder({
+            supplier,
+            items: resolvedItems,
+            notes: `Approved from Autonomous Agent: ${proposal.title}`,
+            markOrdered: false,
+          });
+        }
+      } else if (proposal.type === "BRANCH_TRANSFER") {
+        const fromId = String(payload.fromBranchId || DEFAULT_MAIN_BRANCH_ID);
+        const toId = String(payload.toBranchId || "");
+        const drugId = String(payload.drugId || "");
+        const qty = Math.max(1, Math.round(Number(payload.quantity) || 1));
+        const fromBranch =
+          effectiveBranches.find((b) => b.id === fromId) ?? effectiveBranches[0];
+        const toBranch = effectiveBranches.find((b) => b.id === toId);
+        const drug = effectiveDrugs.find((d) => d.id === drugId);
+        if (fromBranch && toBranch && fromBranch.id !== toBranch.id && drug) {
+          await createStockTransfer({
+            fromBranch,
+            toBranch,
+            drug,
+            quantity: qty,
+            notes: `FEFO Rebalance approved from Autonomous Agent: ${proposal.title}`,
+          });
+        }
+      }
+    } catch {
+      // Proceed to mark proposal approved & audited even if payload was advisory-only
+    }
+
+    if (isDemo) {
+      setDemoState((prev) => demoReviewAiProposal(prev, proposal, "APPROVED"));
+      return;
+    }
+    await fsReviewAiProposal(getActor(), proposal, "APPROVED");
+  }
+
+  async function dismissAiProposal(proposal: AiProposalRecord): Promise<void> {
+    if (proposal.status !== "PENDING") return;
+    if (isDemo) {
+      setDemoState((prev) => demoReviewAiProposal(prev, proposal, "DISMISSED"));
+      return;
+    }
+    await fsReviewAiProposal(getActor(), proposal, "DISMISSED");
+  }
+
   const value: PharmacyContextValue = {
     user,
     profile: effectiveProfile,
@@ -964,6 +2164,17 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     refreshConnection,
     enterDemoMode,
     resetDemoData,
+    isOnline,
+    queuedSalesCount: queuedSales.length,
+    queuedSales,
+    syncOfflineSales,
+    isLocked,
+    sessionRevoked,
+    lockTerminal,
+    unlockTerminalWithPin,
+    resumeUnlockedSession,
+    activeBranchId,
+    setActiveBranchId,
     settings: effectiveSettings,
     drugs: effectiveDrugs,
     drugsWithStock,
@@ -973,6 +2184,21 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     debtors: effectiveDebtors,
     auditEvents: effectiveAuditEvents,
     staff: effectiveStaff,
+    branches: effectiveBranches,
+    stockTransfers: effectiveTransfers,
+    purchaseOrders: effectivePurchaseOrders,
+    controlledRegister: effectiveControlledRegister,
+    returns: effectiveReturns,
+    shifts: effectiveShifts,
+    loyaltyCustomers: effectiveLoyaltyCustomers,
+    sessions: effectiveSessions,
+    aiProposals: effectiveAiProposals,
+    agentDigest: agentScanSnapshot.digest,
+    jarvisOpen,
+    setJarvisOpen,
+    jarvisCartQueue,
+    queueJarvisCartItems,
+    clearJarvisCartQueue,
     unreadAuditCount,
     latestAlertEvent,
     dismissAuditAlert,
@@ -991,15 +2217,31 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     removeStockBatch,
     completePosSale,
     fetchSaleItems,
+    processSaleReturn,
     createCreditDebtor,
     recordDebtorRepayment,
+    createPurchaseOrder,
+    updatePurchaseOrderStatus,
+    receivePurchaseOrderGrn,
+    saveBranch,
+    createStockTransfer,
+    completeStockTransfer,
+    openCashierShift,
+    closeCashierShift,
+    approveCashierShift,
+    upsertLoyaltyCustomer,
+    revokeStaffSession,
     updateStaffMember,
+    updateMySecurityProfile,
     savePharmacySettings,
     seedStarterPharmacyCatalog,
     importDrugsBulk,
     importSuppliersBulk,
     importStocksBulk,
     recordCsvExport,
+    runAutonomousScan,
+    approveAiProposal,
+    dismissAiProposal,
   };
 
   return <PharmacyContext.Provider value={value}>{children}</PharmacyContext.Provider>;

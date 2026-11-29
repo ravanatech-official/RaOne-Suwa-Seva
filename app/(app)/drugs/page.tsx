@@ -11,6 +11,8 @@ import {
   DRUG_FORMS,
   DrugWithLiveStock,
   FIELD_LIMITS,
+  SCHEDULE_CLASSES,
+  ScheduleClass,
 } from "@/lib/pharmacy-types";
 import {
   Button,
@@ -58,6 +60,7 @@ export default function DrugsPage() {
   const [reorderLevel, setReorderLevel] = useState(
     String(settings.lowStockThreshold),
   );
+  const [scheduleClass, setScheduleClass] = useState<ScheduleClass>("OTC");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -99,6 +102,7 @@ export default function DrugsPage() {
     setUnit("tabs");
     setPrice("");
     setReorderLevel(String(settings.lowStockThreshold));
+    setScheduleClass("OTC");
     setError(null);
     setModalOpen(true);
   }
@@ -113,6 +117,9 @@ export default function DrugsPage() {
     setUnit(d.unit);
     setPrice(String(fromCents(d.price)));
     setReorderLevel(String(d.reorderLevel ?? settings.lowStockThreshold));
+    setScheduleClass(
+      d.scheduleClass ?? (d.isControlled ? "CONTROLLED_S2" : "OTC"),
+    );
     setError(null);
     setModalOpen(true);
   }
@@ -134,6 +141,9 @@ export default function DrugsPage() {
       return;
     }
 
+    const controlled =
+      scheduleClass === "CONTROLLED_S2" || scheduleClass === "NARCOTIC_S3";
+
     setPending(true);
     try {
       await saveDrug({
@@ -146,6 +156,8 @@ export default function DrugsPage() {
         unit,
         priceCents,
         reorderLevel: reorder,
+        isControlled: controlled,
+        scheduleClass,
       });
       setModalOpen(false);
     } catch (err) {
@@ -179,6 +191,7 @@ export default function DrugsPage() {
       "unit",
       `price_${settings.currency}`,
       "reorderLevel",
+      "scheduleClass",
       "availableStock",
       "nearestExpiry",
     ];
@@ -191,6 +204,7 @@ export default function DrugsPage() {
       d.unit,
       fromCents(d.price).toFixed(2),
       d.reorderLevel,
+      d.scheduleClass || (d.isControlled ? "CONTROLLED_S2" : "OTC"),
       d.available,
       d.nearestExpiry ? d.nearestExpiry.toISOString().slice(0, 10) : "",
     ]);
@@ -316,7 +330,18 @@ export default function DrugsPage() {
                 return (
                   <tr key={d.id} className="hover:bg-[#0b254b]/60">
                     <Td>
-                      <p className="font-medium text-sky-50">{d.name}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium text-sky-50">{d.name}</p>
+                        {(d.isControlled ||
+                          d.scheduleClass === "CONTROLLED_S2" ||
+                          d.scheduleClass === "NARCOTIC_S3") && (
+                          <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                            {d.scheduleClass === "NARCOTIC_S3"
+                              ? "NMRA S3 Narcotic"
+                              : "NMRA S2 Controlled"}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-sky-300/70">
                         {[d.genericName, d.barcode].filter(Boolean).join(" · ") || "—"}
                       </p>
@@ -470,6 +495,17 @@ export default function DrugsPage() {
               required
             />
           </div>
+          <Select
+            label="NMRA Schedule Classification"
+            value={scheduleClass}
+            onChange={(e) => setScheduleClass(e.target.value as ScheduleClass)}
+          >
+            {SCHEDULE_CLASSES.map((sc) => (
+              <option key={sc.value} value={sc.value}>
+                {sc.label}
+              </option>
+            ))}
+          </Select>
           {error && (
             <p className="rounded-lg border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
               {error}
@@ -509,6 +545,8 @@ export default function DrugsPage() {
         unit: string;
         priceCents: number;
         reorderLevel: number;
+        isControlled?: boolean;
+        scheduleClass?: ScheduleClass;
       }>
         open={csvImportOpen}
         onClose={() => setCsvImportOpen(false)}
@@ -524,6 +562,7 @@ export default function DrugsPage() {
           "unit",
           "price",
           "reorderLevel",
+          "scheduleClass",
         ]}
         templateSampleRows={[
           [
@@ -535,6 +574,7 @@ export default function DrugsPage() {
             "tabs",
             "1.25",
             "30",
+            "OTC",
           ],
           [
             "Azithromycin 500mg",
@@ -545,6 +585,7 @@ export default function DrugsPage() {
             "tabs",
             "5.80",
             "20",
+            "PRESCRIPTION",
           ],
         ]}
         parseAndValidate={(records) => {
@@ -557,6 +598,8 @@ export default function DrugsPage() {
             unit: string;
             priceCents: number;
             reorderLevel: number;
+            isControlled?: boolean;
+            scheduleClass?: ScheduleClass;
           }[] = [];
           const errors: CsvValidationError[] = [];
           const existingNames = new Set(
@@ -623,6 +666,16 @@ export default function DrugsPage() {
               continue;
             }
 
+            const rawSched = (d.scheduleclass || d.schedule || "OTC").trim().toUpperCase();
+            const sched: ScheduleClass =
+              rawSched === "CONTROLLED_S2" || rawSched === "S2"
+                ? "CONTROLLED_S2"
+                : rawSched === "NARCOTIC_S3" || rawSched === "S3"
+                  ? "NARCOTIC_S3"
+                  : rawSched === "PRESCRIPTION" || rawSched === "S1"
+                    ? "PRESCRIPTION"
+                    : "OTC";
+
             seenInCsv.add(nameKey);
             valid.push({
               name: rawName,
@@ -633,6 +686,8 @@ export default function DrugsPage() {
               unit: rawUnit,
               priceCents,
               reorderLevel: Math.floor(reorder),
+              isControlled: sched === "CONTROLLED_S2" || sched === "NARCOTIC_S3",
+              scheduleClass: sched,
             });
           }
 

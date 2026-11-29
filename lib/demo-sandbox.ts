@@ -5,19 +5,35 @@ import {
   FieldChange,
   serializeChanges,
 } from "./audit-diff";
-import { allocateFEFO } from "./fefo";
-import { fromCents } from "./money";
 import {
+  computeAuditEntryHashSync,
+  GENESIS_AUDIT_HASH,
+} from "./crypto-audit";
+import { allocateFEFO } from "./fefo";
+import { DEFAULT_MAIN_BRANCH_ID, type PosSaleInput } from "./firestore-service";
+import { fromCents } from "./money";
+import type { GeneratedProposalDraft } from "./agent-engine";
+import {
+  AiProposalRecord,
   AuditEventRecord,
+  BranchRecord,
+  ControlledRegisterRecord,
   DebtorRecord,
   DEFAULT_SETTINGS,
   DrugRecord,
   FIELD_LIMITS,
-  PaymentMethod,
+  LoyaltyCustomerRecord,
   PharmacySettings,
+  PurchaseOrderRecord,
+  PurchaseOrderStatus,
+  ReturnRecord,
   SaleItemRecord,
   SaleRecord,
+  ScheduleClass,
+  SessionRecord,
+  ShiftRecord,
   StockBatchRecord,
+  StockTransferRecord,
   SupplierRecord,
   UserProfile,
   UserRole,
@@ -37,6 +53,7 @@ export const DEMO_PROFILE: UserProfile = {
   role: "MANAGER",
   phone: "+94 11 000 0000",
   active: true,
+  totpEnabled: false,
   createdAt: new Date("2026-01-01T08:00:00Z"),
   updatedAt: new Date("2026-01-01T08:00:00Z"),
 };
@@ -51,6 +68,15 @@ export interface DemoSandboxState {
   debtors: DebtorRecord[];
   auditEvents: AuditEventRecord[];
   staff: UserProfile[];
+  branches: BranchRecord[];
+  stockTransfers: StockTransferRecord[];
+  purchaseOrders: PurchaseOrderRecord[];
+  controlledRegister: ControlledRegisterRecord[];
+  returns: ReturnRecord[];
+  shifts: ShiftRecord[];
+  loyaltyCustomers: LoyaltyCustomerRecord[];
+  sessions: SessionRecord[];
+  aiProposals: AiProposalRecord[];
 }
 
 function clamp(str: string | undefined, max: number): string {
@@ -65,10 +91,10 @@ function demoId(prefix: string): string {
   return `demo_${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
-function makeDemoSerial(): string {
+function makeDemoSerial(prefix = "DEMO"): string {
   const t = Date.now().toString(36).toUpperCase();
   const r = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `DEMO-${t}-${r}`.slice(0, FIELD_LIMITS.serialMax);
+  return `${prefix}-${t}-${r}`.slice(0, FIELD_LIMITS.serialMax);
 }
 
 function daysFromNow(days: number): Date {
@@ -91,6 +117,8 @@ const DRUG_FIELDS = [
   "unit",
   "price",
   "reorderLevel",
+  "isControlled",
+  "scheduleClass",
 ] as const;
 
 const SUPPLIER_FIELDS = ["name", "phone", "email", "location", "address"] as const;
@@ -102,10 +130,62 @@ const SETTINGS_FIELDS = [
   "branchName",
   "lowStockThreshold",
   "expiryAlertDays",
+  "idleTimeoutMinutes",
+  "maxDiscountPct",
+  "requireStepUpForSensitive",
+  "webhookUrl",
+  "loyaltyEarnRate",
 ] as const;
 
+function makeAudit(
+  existingNewestFirst: AuditEventRecord[],
+  action: string,
+  description: string,
+  meta?: {
+    entity?: string;
+    target?: string;
+    changes?: FieldChange[];
+    createdAt?: Date;
+    userId?: string;
+    userName?: string;
+  },
+): AuditEventRecord {
+  const cleanAction = clamp(action, FIELD_LIMITS.actionMax);
+  const cleanDesc = clamp(description, FIELD_LIMITS.descriptionMax);
+  const entity = meta?.entity ? clamp(meta.entity, FIELD_LIMITS.entityMax) : undefined;
+  const target = meta?.target ? clamp(meta.target, FIELD_LIMITS.targetMax) : undefined;
+  const changes = meta?.changes ? serializeChanges(meta.changes) : undefined;
+  const userId = meta?.userId || DEMO_ACTOR.uid;
+  const userName = meta?.userName || DEMO_ACTOR.name;
+  const prevHash =
+    existingNewestFirst.find((e) => Boolean(e.entryHash))?.entryHash ??
+    GENESIS_AUDIT_HASH;
+  const entryHash = computeAuditEntryHashSync(prevHash, {
+    userId,
+    action: cleanAction,
+    description: cleanDesc,
+    entity,
+    target,
+    changes,
+  });
+
+  const latestPrevMs = existingNewestFirst[0]?.createdAt.getTime() ?? 0;
+  return {
+    id: demoId("evt"),
+    userId,
+    userName,
+    action: cleanAction,
+    description: cleanDesc,
+    entity,
+    target,
+    changes,
+    prevHash,
+    entryHash,
+    createdAt: meta?.createdAt ?? new Date(Math.max(Date.now(), latestPrevMs + 1)),
+  };
+}
+
 export function createInitialDemoState(): DemoSandboxState {
-  const now = new Date();
   const sup1: SupplierRecord = {
     id: "demo_sup_medcore",
     name: "MedCore Global Pharma Distributors",
@@ -127,6 +207,31 @@ export function createInitialDemoState(): DemoSandboxState {
     updatedAt: daysFromNow(-30),
   };
 
+  const branches: BranchRecord[] = [
+    {
+      id: DEFAULT_MAIN_BRANCH_ID,
+      code: "MAIN-01",
+      name: "Demo Sandbox Flagship",
+      city: "Colombo 03",
+      phone: "+94 11 255 0100",
+      active: true,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: daysFromNow(-60),
+      updatedAt: daysFromNow(-60),
+    },
+    {
+      id: "demo_branch_kandy",
+      code: "KDY-02",
+      name: "Kandy City Dispensary",
+      city: "Kandy",
+      phone: "+94 81 222 0450",
+      active: true,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: daysFromNow(-30),
+      updatedAt: daysFromNow(-30),
+    },
+  ];
+
   const drugs: DrugRecord[] = [
     {
       id: "demo_drug_01",
@@ -138,6 +243,8 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "tabs",
       price: 150,
       reorderLevel: 50,
+      isControlled: false,
+      scheduleClass: "OTC",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-30),
       updatedAt: daysFromNow(-10),
@@ -152,6 +259,8 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "caps",
       price: 420,
       reorderLevel: 30,
+      isControlled: false,
+      scheduleClass: "PRESCRIPTION",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-30),
       updatedAt: daysFromNow(-10),
@@ -166,6 +275,8 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "caps",
       price: 380,
       reorderLevel: 25,
+      isControlled: false,
+      scheduleClass: "PRESCRIPTION",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-25),
       updatedAt: daysFromNow(-8),
@@ -180,6 +291,8 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "tabs",
       price: 650,
       reorderLevel: 20,
+      isControlled: false,
+      scheduleClass: "PRESCRIPTION",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-20),
       updatedAt: daysFromNow(-6),
@@ -194,6 +307,8 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "tabs",
       price: 290,
       reorderLevel: 40,
+      isControlled: false,
+      scheduleClass: "PRESCRIPTION",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-18),
       updatedAt: daysFromNow(-5),
@@ -208,6 +323,8 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "pcs",
       price: 1250,
       reorderLevel: 10,
+      isControlled: false,
+      scheduleClass: "PRESCRIPTION",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-15),
       updatedAt: daysFromNow(-4),
@@ -222,8 +339,26 @@ export function createInitialDemoState(): DemoSandboxState {
       unit: "tabs",
       price: 540,
       reorderLevel: 15,
+      isControlled: false,
+      scheduleClass: "PRESCRIPTION",
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-12),
+      updatedAt: daysFromNow(-2),
+    },
+    {
+      id: "demo_drug_08",
+      name: "Diazepam 5mg (Schedule II)",
+      genericName: "Diazepam",
+      category: "Psychiatric & Controlled",
+      barcode: "890100100008",
+      form: "Tablet",
+      unit: "tabs",
+      price: 890,
+      reorderLevel: 20,
+      isControlled: true,
+      scheduleClass: "CONTROLLED_S2",
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: daysFromNow(-10),
       updatedAt: daysFromNow(-2),
     },
   ];
@@ -236,6 +371,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup1.id,
       supplierName: sup1.name,
       batchNo: "PCM-FEFO-1",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 120,
       remaining: 80,
       buyingPrice: 95,
@@ -253,6 +389,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup1.id,
       supplierName: sup1.name,
       batchNo: "PCM-NEW-2",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 400,
       remaining: 400,
       buyingPrice: 98,
@@ -270,6 +407,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup1.id,
       supplierName: sup1.name,
       batchNo: "AMX-2026A",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 200,
       remaining: 180,
       buyingPrice: 270,
@@ -287,6 +425,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup2.id,
       supplierName: sup2.name,
       batchNo: "OMP-SOON",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 120,
       remaining: 120,
       buyingPrice: 245,
@@ -304,6 +443,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup1.id,
       supplierName: sup1.name,
       batchNo: "ATV-290D",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 100,
       remaining: 90,
       buyingPrice: 420,
@@ -321,6 +461,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup2.id,
       supplierName: sup2.name,
       batchNo: "MET-LOW8",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 50,
       remaining: 8,
       buyingPrice: 190,
@@ -338,6 +479,7 @@ export function createInitialDemoState(): DemoSandboxState {
       supplierId: sup1.id,
       supplierName: sup1.name,
       batchNo: "SLB-INH4",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: 24,
       remaining: 24,
       buyingPrice: 810,
@@ -347,6 +489,24 @@ export function createInitialDemoState(): DemoSandboxState {
       createdBy: DEMO_ACTOR.uid,
       createdAt: daysFromNow(-8),
       updatedAt: daysFromNow(-8),
+    },
+    {
+      id: "demo_stk_08",
+      drugId: "demo_drug_08",
+      drugName: "Diazepam 5mg (Schedule II)",
+      supplierId: sup2.id,
+      supplierName: sup2.name,
+      batchNo: "DZP-CTRL-01",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
+      quantity: 40,
+      remaining: 40,
+      buyingPrice: 550,
+      sellingPrice: 890,
+      expiryDate: daysFromNow(310),
+      quarantined: false,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: daysFromNow(-7),
+      updatedAt: daysFromNow(-7),
     },
   ];
 
@@ -390,6 +550,9 @@ export function createInitialDemoState(): DemoSandboxState {
       balance: 480,
       paymentMethod: "CASH",
       customerName: "Kasun Wijesinghe",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
+      loyaltyPhone: "+94774128890",
+      loyaltyPointsEarned: 40,
       itemCount: 2,
       soldBy: DEMO_ACTOR.uid,
       soldByName: DEMO_ACTOR.name,
@@ -405,6 +568,7 @@ export function createInitialDemoState(): DemoSandboxState {
       balance: 0,
       paymentMethod: "CARD",
       customerName: "Dilani Jayawardena",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       itemCount: 1,
       soldBy: "demo_pharm_002",
       soldByName: "Nadeesha Silva",
@@ -473,51 +637,128 @@ export function createInitialDemoState(): DemoSandboxState {
     },
   ];
 
-  const auditEvents: AuditEventRecord[] = [
+  const purchaseOrders: PurchaseOrderRecord[] = [
     {
-      id: "demo_evt_03",
-      userId: DEMO_ACTOR.uid,
-      userName: DEMO_ACTOR.name,
-      action: "SALE",
-      description: "Completed sale DEMO-TX-1042 (2 item lines · total 40.20)",
-      entity: "Sale",
-      target: "DEMO-TX-1042",
-      changes: serializeChanges([
-        { field: "total", before: "0.00", after: "40.20" },
-        { field: "paymentMethod", before: "—", after: "CASH" },
+      id: "demo_po_01",
+      poNumber: "PO-DEMO-8801",
+      supplierId: sup2.id,
+      supplierName: sup2.name,
+      status: "ORDERED",
+      itemsCount: 1,
+      totalCostCents: 35000,
+      itemsSummary: JSON.stringify([
+        {
+          drugId: "demo_drug_07",
+          drugName: "Azithromycin 250mg",
+          unit: "tabs",
+          orderedQty: 100,
+          unitCostCents: 350,
+        },
       ]),
-      createdAt: hoursAgo(2),
-    },
-    {
-      id: "demo_evt_02",
-      userId: "demo_pharm_002",
-      userName: "Nadeesha Silva",
-      action: "DRUG_UPDATE",
-      description: "Updated drug Paracetamol 500mg",
-      entity: "Drug",
-      target: "Paracetamol 500mg",
-      changes: serializeChanges([
-        { field: "price", before: "1.40", after: "1.50" },
-        { field: "reorderLevel", before: "40", after: "50" },
-      ]),
-      createdAt: daysFromNow(-1),
-    },
-    {
-      id: "demo_evt_01",
-      userId: DEMO_ACTOR.uid,
-      userName: DEMO_ACTOR.name,
-      action: "SYSTEM_SANDBOX",
-      description: "Initialized isolated Demo Sandbox session (production DB untouched)",
-      entity: "System",
-      target: "Demo Sandbox",
-      createdAt: now,
+      notes: "Urgent restock for out-of-stock antibiotic",
+      createdBy: DEMO_ACTOR.uid,
+      createdByName: DEMO_ACTOR.name,
+      createdAt: hoursAgo(6),
+      updatedAt: hoursAgo(5),
     },
   ];
+
+  const shifts: ShiftRecord[] = [
+    {
+      id: "demo_shift_01",
+      branchId: DEFAULT_MAIN_BRANCH_ID,
+      cashierUid: DEMO_ACTOR.uid,
+      cashierName: DEMO_ACTOR.name,
+      openingFloatCents: 5000,
+      expectedCashCents: 9020,
+      status: "OPEN",
+      notes: "Morning Dispensary Counter 1",
+      openedAt: hoursAgo(4),
+    },
+  ];
+
+  const loyaltyCustomers: LoyaltyCustomerRecord[] = [
+    {
+      id: "demo_cust_kasun",
+      phone: "+94774128890",
+      name: "Kasun Wijesinghe",
+      points: 185,
+      lifetimeSpendCents: 18500,
+      visits: 6,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: daysFromNow(-20),
+      updatedAt: hoursAgo(2),
+    },
+  ];
+
+  const sessions: SessionRecord[] = [
+    {
+      id: "demo_sess_01",
+      uid: DEMO_ACTOR.uid,
+      userName: DEMO_ACTOR.name,
+      email: DEMO_PROFILE.email,
+      role: "MANAGER",
+      deviceLabel: "Counter 1 · Chrome Desktop POS",
+      branchName: "Demo Sandbox Flagship",
+      revoked: false,
+      lastActiveAt: new Date(),
+      createdAt: hoursAgo(4),
+    },
+    {
+      id: "demo_sess_02",
+      uid: "demo_pharm_002",
+      userName: "Nadeesha Silva",
+      email: "nadeesha.demo@ravanatech.local",
+      role: "PHARMACIST",
+      deviceLabel: "Dispensary Tablet · Safari PWA",
+      branchName: "Demo Sandbox Flagship",
+      revoked: false,
+      lastActiveAt: hoursAgo(1),
+      createdAt: hoursAgo(5),
+    },
+  ];
+
+  const evt1 = makeAudit(
+    [],
+    "SYSTEM_SANDBOX",
+    "Initialized isolated Demo Sandbox session (production DB untouched)",
+    { entity: "System", target: "Demo Sandbox", createdAt: daysFromNow(-2) },
+  );
+  const evt2 = makeAudit(
+    [evt1],
+    "DRUG_UPDATE",
+    "Updated drug Paracetamol 500mg",
+    {
+      entity: "Drug",
+      target: "Paracetamol 500mg",
+      changes: [
+        { field: "price", before: "1.40", after: "1.50" },
+        { field: "reorderLevel", before: "40", after: "50" },
+      ],
+      createdAt: daysFromNow(-1),
+      userId: "demo_pharm_002",
+      userName: "Nadeesha Silva",
+    },
+  );
+  const evt3 = makeAudit(
+    [evt2, evt1],
+    "SALE",
+    "Completed sale DEMO-TX-1042 (2 item lines · total 40.20)",
+    {
+      entity: "Sale",
+      target: "DEMO-TX-1042",
+      changes: [
+        { field: "total", before: "0.00", after: "40.20" },
+        { field: "paymentMethod", before: "—", after: "CASH" },
+      ],
+      createdAt: hoursAgo(2),
+    },
+  );
 
   return {
     settings: {
       ...DEFAULT_SETTINGS,
-      branchName: "Demo Sandbox Pharmacy",
+      branchName: "Demo Sandbox Flagship",
     },
     suppliers: [sup1, sup2],
     drugs,
@@ -528,26 +769,71 @@ export function createInitialDemoState(): DemoSandboxState {
       demo_sale_02: sale2Items,
     },
     debtors,
-    auditEvents,
+    auditEvents: [evt3, evt2, evt1],
     staff,
-  };
-}
-
-function makeAudit(
-  action: string,
-  description: string,
-  meta?: { entity?: string; target?: string; changes?: FieldChange[] },
-): AuditEventRecord {
-  return {
-    id: demoId("evt"),
-    userId: DEMO_ACTOR.uid,
-    userName: DEMO_ACTOR.name,
-    action: clamp(action, FIELD_LIMITS.actionMax),
-    description: clamp(description, FIELD_LIMITS.descriptionMax),
-    entity: meta?.entity ? clamp(meta.entity, FIELD_LIMITS.entityMax) : undefined,
-    target: meta?.target ? clamp(meta.target, FIELD_LIMITS.targetMax) : undefined,
-    changes: meta?.changes ? serializeChanges(meta.changes) : undefined,
-    createdAt: new Date(),
+    branches,
+    stockTransfers: [],
+    purchaseOrders,
+    controlledRegister: [],
+    returns: [],
+    shifts,
+    loyaltyCustomers,
+    sessions,
+    aiProposals: [
+      {
+        id: "demo_aip_01",
+        proposalKey: "po_demo_sup_ceylon_demo_drug_05",
+        type: "PO_DRAFT",
+        severity: "CRITICAL",
+        title: "Smart Restock Draft PO · Ceylon LifeSciences Logistics",
+        summary:
+          "Metformin 500mg XR is below safety reorder threshold (8 tabs remaining vs 40 reorder level). Forecast recommends ordering 112 tabs.",
+        recommendedAction: "Approve to create Draft Purchase Order",
+        payloadJson: JSON.stringify({
+          supplierId: sup2.id,
+          supplierName: sup2.name,
+          totalCostCents: 112 * 190,
+          items: [
+            {
+              drugId: "demo_drug_05",
+              drugName: "Metformin 500mg XR",
+              unit: "tabs",
+              orderedQty: 112,
+              unitCostCents: 190,
+            },
+          ],
+        }),
+        status: "PENDING",
+        createdBy: DEMO_ACTOR.uid,
+        createdByName: "Autonomous Agent",
+        createdAt: hoursAgo(1),
+        updatedAt: hoursAgo(1),
+      },
+      {
+        id: "demo_aip_02",
+        proposalKey: "transfer_demo_stk_03_demo_branch_kandy",
+        type: "BRANCH_TRANSFER",
+        severity: "CRITICAL",
+        title: "Transfer Expiring Omeprazole 20mg (14d left)",
+        summary:
+          "Batch OMP-SOON has 120 caps expiring in 14 day(s). Rebalance 60 caps to Kandy City Dispensary to prevent expiry write-off.",
+        recommendedAction: "Approve transfer of 60 caps to KDY-02",
+        payloadJson: JSON.stringify({
+          fromBranchId: DEFAULT_MAIN_BRANCH_ID,
+          toBranchId: "demo_branch_kandy",
+          toBranchName: "Kandy City Dispensary",
+          drugId: "demo_drug_03",
+          drugName: "Omeprazole 20mg",
+          quantity: 60,
+          daysLeft: 14,
+        }),
+        status: "PENDING",
+        createdBy: DEMO_ACTOR.uid,
+        createdByName: "Autonomous Agent",
+        createdAt: hoursAgo(1),
+        updatedAt: hoursAgo(1),
+      },
+    ],
   };
 }
 
@@ -564,7 +850,7 @@ export function demoLogActivity(
   return {
     ...state,
     auditEvents: [
-      makeAudit(input.action, input.description, {
+      makeAudit(state.auditEvents, input.action, input.description, {
         entity: input.entity,
         target: input.target,
         changes: input.changes,
@@ -586,10 +872,17 @@ export function demoSaveDrug(
     unit: string;
     priceCents: number;
     reorderLevel: number;
+    isControlled?: boolean;
+    scheduleClass?: ScheduleClass;
   },
 ): DemoSandboxState {
   const now = new Date();
   const cleanName = clamp(input.name, FIELD_LIMITS.drugNameMax);
+  const sc: ScheduleClass =
+    input.scheduleClass || (input.isControlled ? "CONTROLLED_S2" : "OTC");
+  const ctrl = Boolean(
+    input.isControlled || sc === "CONTROLLED_S2" || sc === "NARCOTIC_S3",
+  );
   const nextFields = {
     name: cleanName,
     genericName: input.genericName?.trim()
@@ -605,6 +898,8 @@ export function demoSaveDrug(
     unit: clamp(input.unit, FIELD_LIMITS.unitMax),
     price: Math.max(0, Math.round(input.priceCents)),
     reorderLevel: Math.max(0, Math.round(input.reorderLevel)),
+    isControlled: ctrl,
+    scheduleClass: sc,
   };
 
   if (input.id) {
@@ -622,7 +917,7 @@ export function demoSaveDrug(
       ...state,
       drugs,
       auditEvents: [
-        makeAudit("DRUG_UPDATE", `Updated drug ${cleanName}`, {
+        makeAudit(state.auditEvents, "DRUG_UPDATE", `Updated drug ${cleanName}`, {
           entity: "Drug",
           target: cleanName,
           changes,
@@ -644,15 +939,20 @@ export function demoSaveDrug(
     ...state,
     drugs: [...state.drugs, nextDrug].sort((a, b) => a.name.localeCompare(b.name)),
     auditEvents: [
-      makeAudit("DRUG_ADD", `Added drug ${cleanName} to demo catalog`, {
-        entity: "Drug",
-        target: cleanName,
-        changes: computeCreateChanges(
-          nextFields as unknown as Record<string, unknown>,
-          DRUG_FIELDS,
-          { price: fmtCents },
-        ),
-      }),
+      makeAudit(
+        state.auditEvents,
+        "DRUG_ADD",
+        `Added drug ${cleanName} to demo catalog`,
+        {
+          entity: "Drug",
+          target: cleanName,
+          changes: computeCreateChanges(
+            nextFields as unknown as Record<string, unknown>,
+            DRUG_FIELDS,
+            { price: fmtCents },
+          ),
+        },
+      ),
       ...state.auditEvents,
     ],
   };
@@ -668,7 +968,7 @@ export function demoRemoveDrug(
     ...state,
     drugs: state.drugs.filter((d) => d.id !== drugId),
     auditEvents: [
-      makeAudit("DRUG_DELETE", `Deleted drug ${drugName}`, {
+      makeAudit(state.auditEvents, "DRUG_DELETE", `Deleted drug ${drugName}`, {
         entity: "Drug",
         target: drugName,
         changes: computeDeleteChanges(
@@ -716,11 +1016,12 @@ export function demoSaveSupplier(
       ...state,
       suppliers,
       auditEvents: [
-        makeAudit("SUPPLIER_UPDATE", `Updated supplier ${nextFields.name}`, {
-          entity: "Supplier",
-          target: nextFields.name,
-          changes,
-        }),
+        makeAudit(
+          state.auditEvents,
+          "SUPPLIER_UPDATE",
+          `Updated supplier ${nextFields.name}`,
+          { entity: "Supplier", target: nextFields.name, changes },
+        ),
         ...state.auditEvents,
       ],
     };
@@ -738,14 +1039,19 @@ export function demoSaveSupplier(
     ...state,
     suppliers: [...state.suppliers, next].sort((a, b) => a.name.localeCompare(b.name)),
     auditEvents: [
-      makeAudit("SUPPLIER_ADD", `Added supplier ${nextFields.name}`, {
-        entity: "Supplier",
-        target: nextFields.name,
-        changes: computeCreateChanges(
-          nextFields as unknown as Record<string, unknown>,
-          SUPPLIER_FIELDS,
-        ),
-      }),
+      makeAudit(
+        state.auditEvents,
+        "SUPPLIER_ADD",
+        `Added supplier ${nextFields.name}`,
+        {
+          entity: "Supplier",
+          target: nextFields.name,
+          changes: computeCreateChanges(
+            nextFields as unknown as Record<string, unknown>,
+            SUPPLIER_FIELDS,
+          ),
+        },
+      ),
       ...state.auditEvents,
     ],
   };
@@ -763,14 +1069,19 @@ export function demoRemoveSupplier(
     ...state,
     suppliers: state.suppliers.filter((s) => s.id !== supplier.id),
     auditEvents: [
-      makeAudit("SUPPLIER_DELETE", `Deleted supplier ${supplier.name}`, {
-        entity: "Supplier",
-        target: supplier.name,
-        changes: computeDeleteChanges(
-          supplier as unknown as Record<string, unknown>,
-          SUPPLIER_FIELDS,
-        ),
-      }),
+      makeAudit(
+        state.auditEvents,
+        "SUPPLIER_DELETE",
+        `Deleted supplier ${supplier.name}`,
+        {
+          entity: "Supplier",
+          target: supplier.name,
+          changes: computeDeleteChanges(
+            supplier as unknown as Record<string, unknown>,
+            SUPPLIER_FIELDS,
+          ),
+        },
+      ),
       ...state.auditEvents,
     ],
   };
@@ -782,6 +1093,7 @@ export function demoReceiveStockBatch(
     drug: DrugRecord;
     supplier: SupplierRecord;
     batchNo?: string;
+    branchId?: string;
     quantity: number;
     buyingPriceCents: number;
     sellingPriceCents: number;
@@ -800,6 +1112,10 @@ export function demoReceiveStockBatch(
     supplierId: input.supplier.id,
     supplierName: clamp(input.supplier.name, FIELD_LIMITS.supplierNameMax),
     batchNo: input.batchNo?.trim() ? clamp(input.batchNo, FIELD_LIMITS.batchNoMax) : undefined,
+    branchId:
+      input.branchId && input.branchId !== "ALL"
+        ? input.branchId
+        : DEFAULT_MAIN_BRANCH_ID,
     quantity: qty,
     remaining: qty,
     buyingPrice,
@@ -825,6 +1141,7 @@ export function demoReceiveStockBatch(
     ),
     auditEvents: [
       makeAudit(
+        state.auditEvents,
         "STOCK_ADD",
         `Received ${qty} ${input.drug.unit} of ${input.drug.name} from ${input.supplier.name}`,
         {
@@ -856,6 +1173,7 @@ export function demoToggleStockQuarantine(
     ),
     auditEvents: [
       makeAudit(
+        state.auditEvents,
         "STOCK_QUARANTINE",
         `${nextQuarantined ? "Quarantined" : "Released"} batch ${stock.batchNo || stock.id} of ${stock.drugName}`,
         {
@@ -884,6 +1202,7 @@ export function demoRemoveStockBatch(
     stocks: state.stocks.filter((b) => b.id !== stock.id),
     auditEvents: [
       makeAudit(
+        state.auditEvents,
         "STOCK_DELETE",
         `Deleted batch ${stock.batchNo || stock.id} of ${stock.drugName}`,
         {
@@ -902,28 +1221,20 @@ export function demoRemoveStockBatch(
 
 export function demoCompletePosSale(
   state: DemoSandboxState,
-  input: {
-    items: { drugId: string; qty: number }[];
-    paidCents: number;
-    discountCents: number;
-    paymentMethod: PaymentMethod;
-    customerName?: string;
-    recordShortfallAsDebtor?: {
-      name: string;
-      phone: string;
-      dueDate?: Date | null;
-    };
-  },
+  input: PosSaleInput,
 ): { nextState: DemoSandboxState; sale: SaleRecord } {
   const merged = new Map<string, number>();
   for (const item of input.items) {
     merged.set(item.drugId, (merged.get(item.drugId) ?? 0) + item.qty);
   }
 
+  const cleanBranchId =
+    input.branchId && input.branchId !== "ALL" ? input.branchId : undefined;
   const nowMs = Date.now();
   const nextStocks = state.stocks.map((b) => ({ ...b }));
   const receiptItems: SaleItemRecord[] = [];
   const stockDiffs: FieldChange[] = [];
+  const controlledItems: { drug: DrugRecord; qty: number }[] = [];
   let total = 0;
 
   for (const [drugId, qty] of merged.entries()) {
@@ -931,13 +1242,14 @@ export function demoCompletePosSale(
     if (!drug) throw new Error("A drug in your cart no longer exists.");
     if (drug.price <= 0) throw new Error(`${drug.name} has no selling price set.`);
 
-    const liveBatches = nextStocks.filter(
-      (b) =>
-        b.drugId === drugId &&
-        !b.quarantined &&
-        b.remaining > 0 &&
-        b.expiryDate.getTime() > nowMs,
-    );
+    const liveBatches = nextStocks.filter((b) => {
+      if (b.drugId !== drugId || b.quarantined || b.remaining <= 0) return false;
+      if (b.expiryDate.getTime() <= nowMs) return false;
+      if (cleanBranchId && (b.branchId || DEFAULT_MAIN_BRANCH_ID) !== cleanBranchId) {
+        return false;
+      }
+      return true;
+    });
     const allocations = allocateFEFO(liveBatches, qty);
     for (const alloc of allocations) {
       const target = nextStocks.find((b) => b.id === alloc.id)!;
@@ -949,6 +1261,14 @@ export function demoCompletePosSale(
         before: String(beforeRem),
         after: String(target.remaining),
       });
+    }
+
+    if (
+      drug.isControlled ||
+      drug.scheduleClass === "CONTROLLED_S2" ||
+      drug.scheduleClass === "NARCOTIC_S3"
+    ) {
+      controlledItems.push({ drug, qty });
     }
 
     total += drug.price * qty;
@@ -965,10 +1285,18 @@ export function demoCompletePosSale(
   if (input.discountCents > total) {
     throw new Error("Discount cannot exceed the sale total.");
   }
+  if (controlledItems.length > 0 && !input.controlledCompliance) {
+    throw new Error("Controlled / Schedule II-III compliance details are required before dispensing.");
+  }
 
   const saleId = demoId("sale");
   const serial = makeDemoSerial();
   const balance = input.paidCents + input.discountCents - total;
+  const cleanPhone = clamp(input.loyaltyPhone, FIELD_LIMITS.phoneMax);
+  const netSpend = Math.max(0, total - input.discountCents);
+  const earnRate = Math.max(0, Math.round(input.loyaltyEarnRate ?? 1));
+  const redeemed = Math.max(0, Math.round(input.loyaltyPointsRedeemed ?? 0));
+  const earned = cleanPhone ? Math.floor(netSpend / 100) * earnRate : 0;
 
   const sale: SaleRecord = {
     id: saleId,
@@ -979,12 +1307,74 @@ export function demoCompletePosSale(
     balance,
     paymentMethod: input.paymentMethod,
     customerName: input.customerName?.trim() || undefined,
+    branchId: cleanBranchId,
+    loyaltyPhone: cleanPhone || undefined,
+    loyaltyPointsEarned: cleanPhone ? earned : undefined,
+    loyaltyPointsRedeemed: redeemed > 0 ? redeemed : undefined,
+    insuranceProvider: input.insuranceProvider?.trim() || undefined,
+    insurancePolicyNo: input.insurancePolicyNo?.trim() || undefined,
+    insuranceClaimCents: input.insuranceClaimCents || undefined,
     itemCount: receiptItems.length,
     soldBy: DEMO_ACTOR.uid,
     soldByName: DEMO_ACTOR.name,
     createdAt: new Date(nowMs),
     items: receiptItems,
   };
+
+  let nextControlled = state.controlledRegister;
+  if (controlledItems.length > 0 && input.controlledCompliance) {
+    const newEntries: ControlledRegisterRecord[] = controlledItems.map((c) => ({
+      id: demoId("ctrl"),
+      saleSerial: serial,
+      drugId: c.drug.id,
+      drugName: c.drug.name,
+      scheduleClass: c.drug.scheduleClass || "CONTROLLED_S2",
+      quantity: c.qty,
+      unit: c.drug.unit,
+      patientName: clamp(input.controlledCompliance!.patientName, FIELD_LIMITS.customerNameMax),
+      patientIdNo: clamp(input.controlledCompliance!.patientIdNo, FIELD_LIMITS.regNoMax),
+      doctorRegNo: clamp(input.controlledCompliance!.doctorRegNo, FIELD_LIMITS.regNoMax),
+      prescriptionRef: clamp(input.controlledCompliance!.prescriptionRef, FIELD_LIMITS.regNoMax),
+      dispensedBy: DEMO_ACTOR.uid,
+      dispensedByName: DEMO_ACTOR.name,
+      createdAt: new Date(nowMs),
+    }));
+    nextControlled = [...newEntries, ...nextControlled];
+  }
+
+  let nextLoyalty = state.loyaltyCustomers;
+  if (cleanPhone) {
+    const found = nextLoyalty.find((c) => c.phone === cleanPhone);
+    if (found) {
+      nextLoyalty = nextLoyalty.map((c) =>
+        c.phone === cleanPhone
+          ? {
+              ...c,
+              name: clamp(input.customerName || c.name, FIELD_LIMITS.customerNameMax),
+              points: Math.max(0, c.points - redeemed + earned),
+              lifetimeSpendCents: c.lifetimeSpendCents + netSpend,
+              visits: c.visits + 1,
+              updatedAt: new Date(nowMs),
+            }
+          : c,
+      );
+    } else {
+      nextLoyalty = [
+        {
+          id: demoId("cust"),
+          phone: cleanPhone,
+          name: clamp(input.customerName || "Loyalty Member", FIELD_LIMITS.customerNameMax),
+          points: Math.max(0, earned - redeemed),
+          lifetimeSpendCents: netSpend,
+          visits: 1,
+          createdBy: DEMO_ACTOR.uid,
+          createdAt: new Date(nowMs),
+          updatedAt: new Date(nowMs),
+        },
+        ...nextLoyalty,
+      ];
+    }
+  }
 
   let nextDebtors = state.debtors;
   if (balance < 0 && input.recordShortfallAsDebtor && receiptItems[0]) {
@@ -1025,9 +1415,12 @@ export function demoCompletePosSale(
         [saleId]: receiptItems,
       },
       debtors: nextDebtors,
+      controlledRegister: nextControlled,
+      loyaltyCustomers: nextLoyalty,
       auditEvents: [
         makeAudit(
-          "SALE",
+          state.auditEvents,
+          controlledItems.length > 0 ? "CONTROLLED_DISPENSE" : "SALE",
           `Completed demo sale ${serial} (${receiptItems.length} item lines · total ${fmtCents(total)})`,
           {
             entity: "Sale",
@@ -1042,6 +1435,525 @@ export function demoCompletePosSale(
         ...state.auditEvents,
       ],
     },
+  };
+}
+
+export function demoProcessSaleReturn(
+  state: DemoSandboxState,
+  input: {
+    sale: SaleRecord;
+    drugId: string;
+    drugName: string;
+    quantity: number;
+    refundCents: number;
+    restocked: boolean;
+    reason: string;
+  },
+): DemoSandboxState {
+  const now = new Date();
+  const creditNoteNo = makeDemoSerial("CN");
+  const nextStocks = state.stocks.map((s) => ({ ...s }));
+  let actuallyRestocked = false;
+
+  if (input.restocked) {
+    let rem = Math.round(input.quantity);
+    const matching = nextStocks
+      .filter((s) => s.drugId === input.drugId && s.remaining < s.quantity && !s.quarantined)
+      .sort((a, b) => b.expiryDate.getTime() - a.expiryDate.getTime());
+    for (const s of matching) {
+      if (rem <= 0) break;
+      const add = Math.min(rem, s.quantity - s.remaining);
+      if (add > 0) {
+        s.remaining += add;
+        s.updatedAt = now;
+        rem -= add;
+        actuallyRestocked = true;
+      }
+    }
+  }
+
+  const nextReturn: ReturnRecord = {
+    id: demoId("ret"),
+    creditNoteNo,
+    saleId: input.sale.id,
+    saleSerial: input.sale.serial,
+    drugId: input.drugId,
+    drugName: input.drugName,
+    quantity: Math.max(1, Math.round(input.quantity)),
+    refundCents: Math.max(0, Math.round(input.refundCents)),
+    restocked: actuallyRestocked,
+    reason: clamp(input.reason, FIELD_LIMITS.notesMax),
+    processedBy: DEMO_ACTOR.uid,
+    processedByName: DEMO_ACTOR.name,
+    createdAt: now,
+  };
+
+  return {
+    ...state,
+    stocks: nextStocks,
+    returns: [nextReturn, ...state.returns],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "SALE_RETURN",
+        `Issued credit note ${creditNoteNo} for sale ${input.sale.serial} (${input.drugName} x${input.quantity} · refund ${fmtCents(input.refundCents)})`,
+        {
+          entity: "Return",
+          target: creditNoteNo,
+          changes: [
+            { field: "refundCents", before: "0.00", after: fmtCents(input.refundCents) },
+            { field: "restocked", before: "false", after: String(actuallyRestocked) },
+          ],
+        },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoCreatePurchaseOrder(
+  state: DemoSandboxState,
+  input: {
+    supplier: SupplierRecord;
+    items: { drug: DrugRecord; orderedQty: number; unitCostCents: number }[];
+    notes?: string;
+    markOrdered?: boolean;
+  },
+): DemoSandboxState {
+  const now = new Date();
+  const poNumber = makeDemoSerial("PO");
+  const totalCostCents = input.items.reduce(
+    (s, it) => s + Math.max(1, Math.round(it.orderedQty)) * Math.max(0, Math.round(it.unitCostCents)),
+    0,
+  );
+  const status: PurchaseOrderStatus = input.markOrdered ? "ORDERED" : "DRAFT";
+  const nextPo: PurchaseOrderRecord = {
+    id: demoId("po"),
+    poNumber,
+    supplierId: input.supplier.id,
+    supplierName: input.supplier.name,
+    status,
+    itemsCount: input.items.length,
+    totalCostCents,
+    itemsSummary: JSON.stringify(
+      input.items.map((it) => ({
+        drugId: it.drug.id,
+        drugName: it.drug.name,
+        unit: it.drug.unit,
+        orderedQty: Math.max(1, Math.round(it.orderedQty)),
+        unitCostCents: Math.max(0, Math.round(it.unitCostCents)),
+      })),
+    ),
+    notes: input.notes?.trim(),
+    createdBy: DEMO_ACTOR.uid,
+    createdByName: DEMO_ACTOR.name,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return {
+    ...state,
+    purchaseOrders: [nextPo, ...state.purchaseOrders],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "PO_CREATE",
+        `Created Purchase Order ${poNumber} for ${input.supplier.name}`,
+        { entity: "PurchaseOrder", target: poNumber },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoUpdatePurchaseOrderStatus(
+  state: DemoSandboxState,
+  po: PurchaseOrderRecord,
+  status: PurchaseOrderStatus,
+): DemoSandboxState {
+  const now = new Date();
+  return {
+    ...state,
+    purchaseOrders: state.purchaseOrders.map((p) =>
+      p.id === po.id ? { ...p, status, updatedAt: now } : p,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "PO_STATUS",
+        `Updated PO ${po.poNumber} status to ${status}`,
+        {
+          entity: "PurchaseOrder",
+          target: po.poNumber,
+          changes: [{ field: "status", before: po.status, after: status }],
+        },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoReceivePurchaseOrderGrn(
+  state: DemoSandboxState,
+  po: PurchaseOrderRecord,
+  grnLines: {
+    drug: DrugRecord;
+    supplier: SupplierRecord;
+    batchNo?: string;
+    branchId?: string;
+    quantity: number;
+    buyingPriceCents: number;
+    sellingPriceCents: number;
+    expiryDate: Date;
+  }[],
+): DemoSandboxState {
+  const now = new Date();
+  const createdBatches: StockBatchRecord[] = grnLines.map((line) => {
+    const qty = Math.max(1, Math.round(line.quantity));
+    return {
+      id: demoId("stk"),
+      drugId: line.drug.id,
+      drugName: line.drug.name,
+      supplierId: line.supplier.id,
+      supplierName: line.supplier.name,
+      batchNo: line.batchNo?.trim(),
+      branchId:
+        line.branchId && line.branchId !== "ALL"
+          ? line.branchId
+          : DEFAULT_MAIN_BRANCH_ID,
+      quantity: qty,
+      remaining: qty,
+      buyingPrice: Math.max(0, Math.round(line.buyingPriceCents)),
+      sellingPrice: Math.max(1, Math.round(line.sellingPriceCents)),
+      expiryDate: line.expiryDate,
+      quarantined: false,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
+
+  return {
+    ...state,
+    stocks: [...state.stocks, ...createdBatches].sort(
+      (a, b) => a.expiryDate.getTime() - b.expiryDate.getTime(),
+    ),
+    purchaseOrders: state.purchaseOrders.map((p) =>
+      p.id === po.id ? { ...p, status: "RECEIVED", updatedAt: now } : p,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "PO_GRN_RECEIVE",
+        `Received GRN for PO ${po.poNumber} (${createdBatches.length} batches stocked)`,
+        { entity: "PurchaseOrder", target: po.poNumber },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoSaveBranch(
+  state: DemoSandboxState,
+  input: {
+    id?: string;
+    code: string;
+    name: string;
+    city?: string;
+    phone?: string;
+    active: boolean;
+  },
+): DemoSandboxState {
+  const now = new Date();
+  const cleanCode = clamp(input.code, FIELD_LIMITS.pfnoMax).toUpperCase();
+  const cleanName = clamp(input.name, FIELD_LIMITS.branchNameMax);
+  if (input.id) {
+    return {
+      ...state,
+      branches: state.branches.map((b) =>
+        b.id === input.id
+          ? {
+              ...b,
+              code: cleanCode,
+              name: cleanName,
+              city: input.city?.trim(),
+              phone: input.phone?.trim(),
+              active: input.active,
+              updatedAt: now,
+            }
+          : b,
+      ),
+      auditEvents: [
+        makeAudit(state.auditEvents, "BRANCH_UPDATE", `Updated branch ${cleanName}`, {
+          entity: "Branch",
+          target: cleanName,
+        }),
+        ...state.auditEvents,
+      ],
+    };
+  }
+  const nextBranch: BranchRecord = {
+    id: demoId("branch"),
+    code: cleanCode,
+    name: cleanName,
+    city: input.city?.trim(),
+    phone: input.phone?.trim(),
+    active: input.active,
+    createdBy: DEMO_ACTOR.uid,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    ...state,
+    branches: [...state.branches, nextBranch],
+    auditEvents: [
+      makeAudit(state.auditEvents, "BRANCH_ADD", `Added branch ${cleanName} (${cleanCode})`, {
+        entity: "Branch",
+        target: cleanName,
+      }),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoCreateStockTransfer(
+  state: DemoSandboxState,
+  input: {
+    fromBranch: BranchRecord;
+    toBranch: BranchRecord;
+    drug: DrugRecord;
+    quantity: number;
+    notes?: string;
+  },
+): DemoSandboxState {
+  if (input.fromBranch.id === input.toBranch.id) {
+    throw new Error("Source and destination branches must be different.");
+  }
+  const now = new Date();
+  const next: StockTransferRecord = {
+    id: demoId("stn"),
+    fromBranchId: input.fromBranch.id,
+    fromBranchName: input.fromBranch.name,
+    toBranchId: input.toBranch.id,
+    toBranchName: input.toBranch.name,
+    drugId: input.drug.id,
+    drugName: input.drug.name,
+    quantity: Math.max(1, Math.round(input.quantity)),
+    status: "PENDING",
+    notes: input.notes?.trim(),
+    createdBy: DEMO_ACTOR.uid,
+    createdByName: DEMO_ACTOR.name,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    ...state,
+    stockTransfers: [next, ...state.stockTransfers],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "STN_CREATE",
+        `Requested transfer of ${next.quantity} ${next.drugName} (${next.fromBranchName} -> ${next.toBranchName})`,
+        { entity: "StockTransfer", target: next.drugName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoCompleteStockTransfer(
+  state: DemoSandboxState,
+  transfer: StockTransferRecord,
+  action: "COMPLETED" | "CANCELLED",
+): DemoSandboxState {
+  const now = new Date();
+  if (action === "CANCELLED") {
+    return {
+      ...state,
+      stockTransfers: state.stockTransfers.map((t) =>
+        t.id === transfer.id ? { ...t, status: "CANCELLED", updatedAt: now } : t,
+      ),
+      auditEvents: [
+        makeAudit(state.auditEvents, "STN_CANCEL", `Cancelled transfer of ${transfer.drugName}`, {
+          entity: "StockTransfer",
+          target: transfer.drugName,
+        }),
+        ...state.auditEvents,
+      ],
+    };
+  }
+
+  const nowMs = Date.now();
+  const nextStocks = state.stocks.map((s) => ({ ...s }));
+  const candidates = nextStocks
+    .filter(
+      (s) =>
+        s.drugId === transfer.drugId &&
+        !s.quarantined &&
+        s.remaining > 0 &&
+        s.expiryDate.getTime() > nowMs &&
+        (s.branchId || DEFAULT_MAIN_BRANCH_ID) === transfer.fromBranchId,
+    )
+    .sort((a, b) => a.expiryDate.getTime() - b.expiryDate.getTime());
+
+  const allocations = allocateFEFO(candidates, transfer.quantity);
+  const transferredBatches: StockBatchRecord[] = [];
+  for (const alloc of allocations) {
+    const src = candidates.find((c) => c.id === alloc.id)!;
+    src.remaining -= alloc.take;
+    src.updatedAt = now;
+    transferredBatches.push({
+      id: demoId("stk"),
+      drugId: src.drugId,
+      drugName: src.drugName,
+      supplierId: src.supplierId,
+      supplierName: src.supplierName,
+      batchNo: src.batchNo,
+      branchId: transfer.toBranchId,
+      quantity: alloc.take,
+      remaining: alloc.take,
+      buyingPrice: src.buyingPrice,
+      sellingPrice: src.sellingPrice,
+      expiryDate: src.expiryDate,
+      quarantined: false,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  return {
+    ...state,
+    stocks: [...nextStocks, ...transferredBatches].sort(
+      (a, b) => a.expiryDate.getTime() - b.expiryDate.getTime(),
+    ),
+    stockTransfers: state.stockTransfers.map((t) =>
+      t.id === transfer.id ? { ...t, status: "COMPLETED", updatedAt: now } : t,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "STN_COMPLETE",
+        `Completed transfer of ${transfer.quantity} ${transfer.drugName} to ${transfer.toBranchName}`,
+        { entity: "StockTransfer", target: transfer.drugName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoOpenCashierShift(
+  state: DemoSandboxState,
+  openingFloatCents: number,
+  branchId?: string,
+  notes?: string,
+): DemoSandboxState {
+  const cleanFloat = Math.max(0, Math.round(openingFloatCents));
+  const nextShift: ShiftRecord = {
+    id: demoId("shift"),
+    branchId: branchId && branchId !== "ALL" ? branchId : DEFAULT_MAIN_BRANCH_ID,
+    cashierUid: DEMO_ACTOR.uid,
+    cashierName: DEMO_ACTOR.name,
+    openingFloatCents: cleanFloat,
+    expectedCashCents: cleanFloat,
+    status: "OPEN",
+    notes: notes?.trim(),
+    openedAt: new Date(),
+  };
+  return {
+    ...state,
+    shifts: [nextShift, ...state.shifts],
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "SHIFT_OPEN",
+        `Opened cashier shift with float ${fmtCents(cleanFloat)}`,
+        { entity: "Shift", target: DEMO_ACTOR.name },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoCloseCashierShift(
+  state: DemoSandboxState,
+  shift: ShiftRecord,
+  expectedCashCents: number,
+  actualCashCents: number,
+  notes?: string,
+): DemoSandboxState {
+  const exp = Math.max(0, Math.round(expectedCashCents));
+  const act = Math.max(0, Math.round(actualCashCents));
+  const variance = act - exp;
+  return {
+    ...state,
+    shifts: state.shifts.map((s) =>
+      s.id === shift.id
+        ? {
+            ...s,
+            expectedCashCents: exp,
+            actualCashCents: act,
+            varianceCents: variance,
+            status: "CLOSED",
+            notes: notes?.trim() || s.notes,
+            closedAt: new Date(),
+          }
+        : s,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "SHIFT_CLOSE",
+        `Closed shift (expected ${fmtCents(exp)}, counted ${fmtCents(act)}, variance ${fmtCents(variance)})`,
+        { entity: "Shift", target: shift.cashierName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoApproveCashierShift(
+  state: DemoSandboxState,
+  shift: ShiftRecord,
+): DemoSandboxState {
+  return {
+    ...state,
+    shifts: state.shifts.map((s) =>
+      s.id === shift.id
+        ? { ...s, status: "APPROVED", managerApprovedBy: DEMO_ACTOR.name }
+        : s,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "SHIFT_APPROVE",
+        `Approved shift reconciliation for ${shift.cashierName}`,
+        { entity: "Shift", target: shift.cashierName },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
+export function demoRevokeSession(
+  state: DemoSandboxState,
+  sessionId: string,
+  targetUserName: string,
+): DemoSandboxState {
+  return {
+    ...state,
+    sessions: state.sessions.map((s) =>
+      s.id === sessionId ? { ...s, revoked: true } : s,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        "SESSION_REVOKE",
+        `Remotely revoked session for ${targetUserName}`,
+        { entity: "Session", target: targetUserName },
+      ),
+      ...state.auditEvents,
+    ],
   };
 }
 
@@ -1100,6 +2012,7 @@ export function demoCreateCreditDebtor(
     debtors: [nextDebtor, ...state.debtors],
     auditEvents: [
       makeAudit(
+        state.auditEvents,
         "DEBTOR_ADD",
         `Recorded credit sale for ${input.name} (${drug.name} x${input.quantity})`,
         {
@@ -1149,7 +2062,7 @@ export function demoRecordDebtorRepayment(
         : d,
     ),
     auditEvents: [
-      makeAudit("DEBTOR_REPAY", `Recorded repayment for ${target.name}`, {
+      makeAudit(state.auditEvents, "DEBTOR_REPAY", `Recorded repayment for ${target.name}`, {
         entity: "Debtor",
         target: target.name,
         changes,
@@ -1196,6 +2109,7 @@ export function demoUpdateStaffMember(
     ),
     auditEvents: [
       makeAudit(
+        state.auditEvents,
         "STAFF_UPDATE",
         `Updated staff ${fullName} (${nextFields.role}, ${nextFields.active ? "Active" : "Disabled"})`,
         { entity: "Staff", target: fullName, changes },
@@ -1216,6 +2130,20 @@ export function demoSavePharmacySettings(
     branchName: clamp(next.branchName, FIELD_LIMITS.branchNameMax),
     lowStockThreshold: Math.max(1, Math.min(10000, Math.round(next.lowStockThreshold))),
     expiryAlertDays: Math.max(1, Math.min(365, Math.round(next.expiryAlertDays))),
+    idleTimeoutMinutes: Math.max(
+      1,
+      Math.min(480, Math.round(next.idleTimeoutMinutes ?? DEFAULT_SETTINGS.idleTimeoutMinutes!)),
+    ),
+    maxDiscountPct: Math.max(
+      0,
+      Math.min(100, Math.round(next.maxDiscountPct ?? DEFAULT_SETTINGS.maxDiscountPct!)),
+    ),
+    requireStepUpForSensitive: Boolean(next.requireStepUpForSensitive),
+    webhookUrl: clamp(next.webhookUrl, FIELD_LIMITS.webhookUrlMax),
+    loyaltyEarnRate: Math.max(
+      0,
+      Math.min(100, Math.round(next.loyaltyEarnRate ?? DEFAULT_SETTINGS.loyaltyEarnRate!)),
+    ),
   };
 
   const changes = computeFieldChanges(
@@ -1229,6 +2157,7 @@ export function demoSavePharmacySettings(
     settings: cleaned,
     auditEvents: [
       makeAudit(
+        state.auditEvents,
         "SETTINGS_UPDATE",
         `Updated demo settings (${cleaned.currency}, ${cleaned.branchName})`,
         { entity: "Settings", target: "Global Configuration", changes },
@@ -1249,39 +2178,52 @@ export function demoImportDrugsBulk(
     unit: string;
     priceCents: number;
     reorderLevel: number;
+    isControlled?: boolean;
+    scheduleClass?: ScheduleClass;
   }[],
 ): DemoSandboxState {
   const now = new Date();
-  const created: DrugRecord[] = rows.map((r) => ({
-    id: demoId("drug"),
-    name: clamp(r.name, FIELD_LIMITS.drugNameMax),
-    genericName: r.genericName?.trim() ? clamp(r.genericName, FIELD_LIMITS.genericNameMax) : undefined,
-    category: r.category?.trim() ? clamp(r.category, FIELD_LIMITS.categoryMax) : undefined,
-    barcode: r.barcode?.trim() ? clamp(r.barcode, FIELD_LIMITS.barcodeMax) : undefined,
-    form: clamp(r.form, FIELD_LIMITS.formMax),
-    unit: clamp(r.unit, FIELD_LIMITS.unitMax),
-    price: Math.max(0, Math.round(r.priceCents)),
-    reorderLevel: Math.max(0, Math.round(r.reorderLevel)),
-    createdBy: DEMO_ACTOR.uid,
-    createdAt: now,
-    updatedAt: now,
-  }));
+  const created: DrugRecord[] = rows.map((r) => {
+    const sc: ScheduleClass = r.scheduleClass || (r.isControlled ? "CONTROLLED_S2" : "OTC");
+    const ctrl = Boolean(r.isControlled || sc === "CONTROLLED_S2" || sc === "NARCOTIC_S3");
+    return {
+      id: demoId("drug"),
+      name: clamp(r.name, FIELD_LIMITS.drugNameMax),
+      genericName: r.genericName?.trim() ? clamp(r.genericName, FIELD_LIMITS.genericNameMax) : undefined,
+      category: r.category?.trim() ? clamp(r.category, FIELD_LIMITS.categoryMax) : undefined,
+      barcode: r.barcode?.trim() ? clamp(r.barcode, FIELD_LIMITS.barcodeMax) : undefined,
+      form: clamp(r.form, FIELD_LIMITS.formMax),
+      unit: clamp(r.unit, FIELD_LIMITS.unitMax),
+      price: Math.max(0, Math.round(r.priceCents)),
+      reorderLevel: Math.max(0, Math.round(r.reorderLevel)),
+      isControlled: ctrl,
+      scheduleClass: sc,
+      createdBy: DEMO_ACTOR.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
 
   return {
     ...state,
     drugs: [...state.drugs, ...created].sort((a, b) => a.name.localeCompare(b.name)),
     auditEvents: [
-      makeAudit("CSV_IMPORT_DRUGS", `Bulk imported ${created.length} medicine(s) via CSV`, {
-        entity: "CSV",
-        target: `${created.length} Drugs`,
-        changes: [
-          {
-            field: "importedDrugs",
-            before: "0",
-            after: created.slice(0, 6).map((d) => d.name).join(", ") + (created.length > 6 ? ` (+${created.length - 6} more)` : ""),
-          },
-        ],
-      }),
+      makeAudit(
+        state.auditEvents,
+        "CSV_IMPORT_DRUGS",
+        `Bulk imported ${created.length} medicine(s) via CSV`,
+        {
+          entity: "CSV",
+          target: `${created.length} Drugs`,
+          changes: [
+            {
+              field: "importedDrugs",
+              before: "0",
+              after: created.slice(0, 6).map((d) => d.name).join(", ") + (created.length > 6 ? ` (+${created.length - 6} more)` : ""),
+            },
+          ],
+        },
+      ),
       ...state.auditEvents,
     ],
   };
@@ -1314,17 +2256,22 @@ export function demoImportSuppliersBulk(
     ...state,
     suppliers: [...state.suppliers, ...created].sort((a, b) => a.name.localeCompare(b.name)),
     auditEvents: [
-      makeAudit("CSV_IMPORT_SUPPLIERS", `Bulk imported ${created.length} supplier(s) via CSV`, {
-        entity: "CSV",
-        target: `${created.length} Suppliers`,
-        changes: [
-          {
-            field: "importedSuppliers",
-            before: "0",
-            after: created.slice(0, 6).map((s) => s.name).join(", ") + (created.length > 6 ? ` (+${created.length - 6} more)` : ""),
-          },
-        ],
-      }),
+      makeAudit(
+        state.auditEvents,
+        "CSV_IMPORT_SUPPLIERS",
+        `Bulk imported ${created.length} supplier(s) via CSV`,
+        {
+          entity: "CSV",
+          target: `${created.length} Suppliers`,
+          changes: [
+            {
+              field: "importedSuppliers",
+              before: "0",
+              after: created.slice(0, 6).map((s) => s.name).join(", ") + (created.length > 6 ? ` (+${created.length - 6} more)` : ""),
+            },
+          ],
+        },
+      ),
       ...state.auditEvents,
     ],
   };
@@ -1352,6 +2299,7 @@ export function demoImportStocksBulk(
       supplierId: r.supplier.id,
       supplierName: clamp(r.supplier.name, FIELD_LIMITS.supplierNameMax),
       batchNo: r.batchNo?.trim() ? clamp(r.batchNo, FIELD_LIMITS.batchNoMax) : undefined,
+      branchId: DEFAULT_MAIN_BRANCH_ID,
       quantity: qty,
       remaining: qty,
       buyingPrice: Math.max(0, Math.round(r.buyingPriceCents)),
@@ -1370,18 +2318,114 @@ export function demoImportStocksBulk(
       (a, b) => a.expiryDate.getTime() - b.expiryDate.getTime(),
     ),
     auditEvents: [
-      makeAudit("CSV_IMPORT_STOCKS", `Bulk imported ${created.length} stock batch(es) via CSV`, {
-        entity: "CSV",
-        target: `${created.length} Stock Batches`,
-        changes: [
-          {
-            field: "importedBatches",
-            before: "0",
-            after: created.slice(0, 5).map((s) => `${s.drugName} (${s.quantity})`).join(", ") + (created.length > 5 ? ` (+${created.length - 5} more)` : ""),
-          },
-        ],
-      }),
+      makeAudit(
+        state.auditEvents,
+        "CSV_IMPORT_STOCKS",
+        `Bulk imported ${created.length} stock batch(es) via CSV`,
+        {
+          entity: "CSV",
+          target: `${created.length} Stock Batches`,
+          changes: [
+            {
+              field: "importedBatches",
+              before: "0",
+              after: created.slice(0, 5).map((s) => `${s.drugName} (${s.quantity})`).join(", ") + (created.length > 5 ? ` (+${created.length - 5} more)` : ""),
+            },
+          ],
+        },
+      ),
       ...state.auditEvents,
     ],
   };
 }
+
+export function demoSaveAiProposals(
+  state: DemoSandboxState,
+  drafts: GeneratedProposalDraft[],
+): { nextState: DemoSandboxState; createdCount: number } {
+  const pendingKeys = new Set(
+    state.aiProposals
+      .filter((p) => p.status === "PENDING")
+      .map((p) => p.proposalKey),
+  );
+  const toCreate = drafts.filter((d) => !pendingKeys.has(d.proposalKey)).slice(0, 20);
+  if (toCreate.length === 0) {
+    return { nextState: state, createdCount: 0 };
+  }
+  const now = new Date();
+  const created: AiProposalRecord[] = toCreate.map((d) => ({
+    id: demoId("aip"),
+    proposalKey: clamp(d.proposalKey, FIELD_LIMITS.idMax),
+    type: d.type,
+    severity: d.severity,
+    title: clamp(d.title, FIELD_LIMITS.proposalTitleMax),
+    summary: clamp(d.summary, FIELD_LIMITS.proposalSummaryMax),
+    recommendedAction: clamp(d.recommendedAction, 200),
+    payloadJson: clamp(d.payloadJson, FIELD_LIMITS.payloadJsonMax),
+    status: "PENDING",
+    createdBy: DEMO_ACTOR.uid,
+    createdByName: "Autonomous Agent",
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  return {
+    createdCount: created.length,
+    nextState: {
+      ...state,
+      aiProposals: [...created, ...state.aiProposals],
+      auditEvents: [
+        makeAudit(
+          state.auditEvents,
+          "AI_AGENT_SCAN",
+          `Autonomous Pharmacy Agent generated ${created.length} new approval proposal(s)`,
+          {
+            entity: "AiProposal",
+            target: `${created.length} Proposal(s)`,
+            changes: [
+              {
+                field: "proposalsCreated",
+                before: "0",
+                after: created.map((c) => c.type).slice(0, 5).join(", "),
+              },
+            ],
+          },
+        ),
+        ...state.auditEvents,
+      ],
+    },
+  };
+}
+
+export function demoReviewAiProposal(
+  state: DemoSandboxState,
+  proposal: AiProposalRecord,
+  nextStatus: "APPROVED" | "DISMISSED",
+): DemoSandboxState {
+  const now = new Date();
+  return {
+    ...state,
+    aiProposals: state.aiProposals.map((p) =>
+      p.id === proposal.id
+        ? { ...p, status: nextStatus, reviewedByName: DEMO_ACTOR.name, updatedAt: now }
+        : p,
+    ),
+    auditEvents: [
+      makeAudit(
+        state.auditEvents,
+        nextStatus === "APPROVED" ? "AI_AGENT_APPROVE" : "AI_AGENT_DISMISS",
+        `${nextStatus === "APPROVED" ? "Approved" : "Dismissed"} Autonomous Agent proposal: ${proposal.title}`,
+        {
+          entity: "AiProposal",
+          target: proposal.title,
+          changes: [
+            { field: "status", before: proposal.status, after: nextStatus },
+            { field: "type", before: "—", after: proposal.type },
+          ],
+        },
+      ),
+      ...state.auditEvents,
+    ],
+  };
+}
+
