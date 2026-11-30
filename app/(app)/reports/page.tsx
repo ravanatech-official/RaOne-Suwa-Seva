@@ -2,41 +2,23 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  Archive,
-  Building2,
-  Coins,
   Download,
   FileSpreadsheet,
   Loader2,
-  Lock,
   Printer,
-  Search,
   TrendingUp,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
-import {
-  buildColdArchiveExportPayload,
-  computePreAggregatedDailyStats,
-} from "@/lib/blaze-ops";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { parseRange, toDateInput } from "@/lib/dates";
-import {
-  answerExecutiveFinancialQuestion,
-  project30DayCashFlowRunway,
-} from "@/lib/jarvis-ops-finance-skills";
-import { parseNaturalLanguageReportFilter } from "@/lib/jarvis-nlp-ext";
-import { formatMoney, fromCents, SUPPORTED_CURRENCIES } from "@/lib/money";
+import { formatMoney, fromCents } from "@/lib/money";
 import { PaymentMethod, SaleItemRecord, SaleRecord } from "@/lib/pharmacy-types";
 import {
-  computeConsolidatedBranchPnl,
   computeTrueNetProfitSummary,
-  convertCurrencySnapshot,
   isPeriodLockedByMonthEndClose,
   splitOpdAndPharmacyRevenue,
 } from "@/lib/pos-governance";
 import { generateThermalReceiptPdf } from "@/lib/receipt-pdf";
-import { buildAccountingBridgeCsvRows } from "@/lib/security-forensics";
-import { analyzeDeadStockRecovery } from "@/lib/supply-chain-intelligence";
 import {
   Button,
   Card,
@@ -53,12 +35,7 @@ export default function ReportsPage() {
   const {
     sales,
     returns,
-    branches,
-    purchaseOrders,
-    drugsWithStock,
-    stocks,
     pettyExpenses,
-    auditEvents,
     settings,
     fetchSaleItems,
     recordCsvExport,
@@ -68,11 +45,7 @@ export default function ReportsPage() {
   const [fromStr, setFromStr] = useState(() => toDateInput(defaultRange.start));
   const [toStr, setToStr] = useState(() => toDateInput(defaultRange.end));
   const [itemsBySale, setItemsBySale] = useState<Record<string, SaleItemRecord[]>>({});
-  const [nlQuery, setNlQuery] = useState("");
-  const [pnlQuestion, setPnlQuestion] = useState("");
-  const [pnlAnswer, setPnlAnswer] = useState<string | null>(null);
   const [methodFilter, setMethodFilter] = useState<PaymentMethod | "ALL">("ALL");
-  const [fxCurrency, setFxCurrency] = useState(settings.currency || "USD");
 
   const { start, end } = useMemo(() => parseRange(fromStr, toStr), [fromStr, toStr]);
 
@@ -94,7 +67,6 @@ export default function ReportsPage() {
   );
   const loadingItems = missingSales.length > 0;
 
-  // Fetch line items for sales in the active window (cached by sale ID)
   useEffect(() => {
     if (missingSales.length === 0) return;
 
@@ -155,16 +127,6 @@ export default function ReportsPage() {
     [filteredSales],
   );
 
-  const branchPnl = useMemo(
-    () => computeConsolidatedBranchPnl(branches, filteredSales, filteredExpenses),
-    [branches, filteredSales, filteredExpenses],
-  );
-
-  const dailyRollup = useMemo(
-    () => computePreAggregatedDailyStats(filteredSales),
-    [filteredSales],
-  );
-
   const periodLocked = useMemo(
     () => isPeriodLockedByMonthEndClose(start, settings.closedThroughMonth),
     [start, settings.closedThroughMonth],
@@ -176,30 +138,6 @@ export default function ReportsPage() {
   );
 
   const netRevenue = truePnl.grossSalesCents - totalRefunds;
-
-  const fxConverted = useMemo(
-    () => convertCurrencySnapshot(truePnl.trueNetProfitCents, settings.currency, fxCurrency),
-    [truePnl.trueNetProfitCents, settings.currency, fxCurrency],
-  );
-
-  const cashflowRunway = useMemo(
-    () =>
-      project30DayCashFlowRunway({
-        sales,
-        purchaseOrders,
-        pettyExpenses,
-      }),
-    [sales, purchaseOrders, pettyExpenses],
-  );
-
-  const deadStockCapitalCents = useMemo(
-    () =>
-      analyzeDeadStockRecovery(drugsWithStock, stocks, sales, 60).reduce(
-        (sum, d) => sum + d.capitalTiedCents,
-        0,
-      ),
-    [drugsWithStock, stocks, sales],
-  );
 
   const paymentBreakdown = useMemo(() => {
     const map = { CASH: 0, CARD: 0, DIGITAL: 0, INSURANCE: 0 };
@@ -237,30 +175,6 @@ export default function ReportsPage() {
     }
     setFromStr(toDateInput(startD));
     setToStr(toDateInput(endD));
-  }
-
-  function applyNaturalLanguageFilter(e: React.FormEvent) {
-    e.preventDefault();
-    const parsed = parseNaturalLanguageReportFilter(nlQuery);
-    if (parsed.daysWindow !== null) {
-      applyPreset(parsed.daysWindow);
-    }
-    setMethodFilter(parsed.paymentMethod);
-  }
-
-  function handleColdArchiveDownload() {
-    const payload = buildColdArchiveExportPayload({
-      sales,
-      auditEvents,
-      olderThanDays: 90,
-    });
-    const blob = new Blob([payload.archiveJson], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `raone-cold-archive-90d-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
   }
 
   async function exportCsv() {
@@ -301,32 +215,6 @@ export default function ReportsPage() {
     await recordCsvExport("Sales Line Items", rows.length);
   }
 
-  async function exportErpBridgeCsv() {
-    const matrix = buildAccountingBridgeCsvRows({
-      sales: filteredSales,
-      pettyExpenseTotalCents: truePnl.pettyExpenseCents,
-      currency: settings.currency,
-    });
-    const [headers, ...bodyRows] = matrix;
-    const csv = buildCsv(headers, bodyRows);
-    downloadCsv(`raone-erp-accounting-bridge-${fromStr}-to-${toStr}.csv`, csv);
-    await recordCsvExport("ERP Accounting Bridge", bodyRows.length);
-  }
-
-  function handleExecutiveQa(e: React.FormEvent) {
-    e.preventDefault();
-    if (!pnlQuestion.trim()) return;
-    setPnlAnswer(
-      answerExecutiveFinancialQuestion({
-        query: pnlQuestion,
-        currency: settings.currency,
-        pnl: truePnl,
-        cashflow: cashflowRunway,
-        deadStockCapitalCents,
-      }),
-    );
-  }
-
   async function downloadSaleReceipt(sale: SaleRecord) {
     const items = sale.items ?? itemsBySale[sale.id] ?? (await fetchSaleItems(sale.id));
     const bytes = await generateThermalReceiptPdf({
@@ -361,7 +249,7 @@ export default function ReportsPage() {
     <>
       <PageHeader
         title="Financial & Dispensing Reports"
-        subtitle="True Net Profit (Batch COGS, VAT, OPD split, Card MDR, Petty Expenses), multi-branch P&L & cold-archive export"
+        subtitle="Sales summary, true net profit, payment breakdown & thermal receipts"
         action={
           <div className="no-print flex flex-wrap items-center gap-2">
             {periodLocked && (
@@ -369,22 +257,6 @@ export default function ReportsPage() {
                 Month-End Locked (&lt;= {settings.closedThroughMonth})
               </StatusText>
             )}
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={handleColdArchiveDownload}
-            >
-              <Archive className="h-4 w-4" />
-              Cold Archive JSON
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void exportErpBridgeCsv()}
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              ERP Bridge CSV
-            </Button>
             <Button
               type="button"
               variant="secondary"
@@ -402,33 +274,8 @@ export default function ReportsPage() {
         }
       />
 
-      {/* Natural Language J.A.R.V.I.S Report Filter + Date Picker */}
-      <Card className="no-print mb-6 space-y-4 p-4">
-        <form onSubmit={applyNaturalLanguageFilter} className="flex flex-wrap gap-2">
-          <div className="relative min-w-[240px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-brand-300" />
-            <input
-              value={nlQuery}
-              onChange={(e) => setNlQuery(e.target.value)}
-              placeholder='Ask J.A.R.V.I.S Filter: e.g. "last 7 days card sales", "today cash", "this month insurance"'
-              className="w-full rounded-lg border border-[#1a4885] bg-[#04142b] py-2 pl-9 pr-3 text-sm text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
-            />
-          </div>
-          <Button type="submit" variant="secondary">
-            Apply NL Filter
-          </Button>
-          {methodFilter !== "ALL" && (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setMethodFilter("ALL")}
-            >
-              Clear {methodFilter}
-            </Button>
-          )}
-        </form>
-
-        <div className="flex flex-wrap items-end justify-between gap-4 border-t border-[#14396b] pt-3">
+      <Card className="no-print mb-6 p-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-3">
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium text-sky-200/85">
@@ -452,6 +299,21 @@ export default function ReportsPage() {
                 className="rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-sm text-sky-50 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/30"
               />
             </label>
+            <div className="w-44">
+              <Select
+                label="Payment Method"
+                value={methodFilter}
+                onChange={(e) =>
+                  setMethodFilter(e.target.value as PaymentMethod | "ALL")
+                }
+              >
+                <option value="ALL">All Methods</option>
+                <option value="CASH">Cash</option>
+                <option value="CARD">Card</option>
+                <option value="DIGITAL">Digital / QR</option>
+                <option value="INSURANCE">Insurance</option>
+              </Select>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -468,7 +330,6 @@ export default function ReportsPage() {
         </div>
       </Card>
 
-      {/* Primary KPIs + True Net Profit Waterfall */}
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <Card className="p-5">
           <p className="text-xs font-medium text-sky-300/75">Gross Receipts</p>
@@ -522,105 +383,6 @@ export default function ReportsPage() {
         </Card>
       </div>
 
-      {/* Multi-Currency FX Snapshot + Period Lock Bar */}
-      <Card className="mb-6 flex flex-wrap items-center justify-between gap-4 p-4">
-        <div className="flex items-center gap-2.5 text-xs text-sky-100">
-          <Coins className="h-4 w-4 text-brand-300" />
-          <span>
-            <strong>Multi-Currency FX Snapshot:</strong> True Net Profit ≈{" "}
-            <span className="font-mono font-semibold text-brand-200">
-              {formatMoney(fxConverted.convertedCents, fxCurrency)}
-            </span>{" "}
-            (Rate: {fxConverted.rate} {settings.currency}-&gt;{fxCurrency})
-          </span>
-        </div>
-        <div className="flex items-center gap-3">
-          {periodLocked && (
-            <span className="inline-flex items-center gap-1 text-xs text-amber-300">
-              <Lock className="h-3.5 w-3.5" />
-              Closed Period
-            </span>
-          )}
-          <div className="w-40">
-            <Select
-              value={fxCurrency}
-              onChange={(e) => setFxCurrency(e.target.value)}
-              aria-label="Preview currency"
-            >
-              {SUPPORTED_CURRENCIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  FX: {c.code}
-                </option>
-              ))}
-            </Select>
-          </div>
-        </div>
-      </Card>
-
-      {/* 30-Day Cash-Flow Runway & J.A.R.V.I.S Executive P&L Q&A (Skills 107 & 120) */}
-      <div className="no-print mb-6 grid gap-4 lg:grid-cols-2">
-        <Card className="p-4 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wide text-sky-200">
-              30-Day Cash-Flow Runway Projector
-            </span>
-            <StatusText
-              tone={
-                cashflowRunway.status === "HEALTHY"
-                  ? "success"
-                  : cashflowRunway.status === "TIGHT"
-                    ? "warning"
-                    : "danger"
-              }
-            >
-              {cashflowRunway.status}
-            </StatusText>
-          </div>
-          <div className="grid grid-cols-3 gap-2 text-xs">
-            <div className="rounded border border-[#14396b] bg-[#04142b] p-2.5">
-              <span className="text-[10px] text-sky-300/75">30d Inflow</span>
-              <p className="font-mono font-semibold text-emerald-300 tabular-nums">
-                {formatMoney(cashflowRunway.projected30dInflowCents, settings.currency)}
-              </p>
-            </div>
-            <div className="rounded border border-[#14396b] bg-[#04142b] p-2.5">
-              <span className="text-[10px] text-sky-300/75">PO Commitments</span>
-              <p className="font-mono font-semibold text-amber-200 tabular-nums">
-                -{formatMoney(cashflowRunway.committedPoOutflowCents, settings.currency)}
-              </p>
-            </div>
-            <div className="rounded border border-[#14396b] bg-[#04142b] p-2.5">
-              <span className="text-[10px] text-sky-300/75">Net Runway</span>
-              <p className="font-mono font-semibold text-sky-50 tabular-nums">
-                {formatMoney(cashflowRunway.projectedNetCashflowCents, settings.currency)}
-              </p>
-            </div>
-          </div>
-        </Card>
-
-        <Card className="p-4 space-y-2.5">
-          <span className="block text-xs font-semibold uppercase tracking-wide text-sky-200">
-            Executive Financial Q&amp;A ($0 Instant)
-          </span>
-          <form onSubmit={handleExecutiveQa} className="flex gap-2">
-            <input
-              value={pnlQuestion}
-              onChange={(e) => setPnlQuestion(e.target.value)}
-              placeholder='Ask e.g. "What is true net profit?", "cashflow runway", "dead stock capital"'
-              className="flex-1 rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-1.5 text-xs text-sky-50 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
-            />
-            <Button type="submit" variant="secondary">
-              Ask P&amp;L
-            </Button>
-          </form>
-          {pnlAnswer && (
-            <p className="rounded-lg border border-brand-400/35 bg-brand-600/15 px-3 py-2 text-xs text-sky-100">
-              {pnlAnswer}
-            </p>
-          )}
-        </Card>
-      </div>
-
       <Card className="mb-6 p-4">
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-sky-300/80">
           Tender &amp; Insurance Breakdown
@@ -639,82 +401,6 @@ export default function ReportsPage() {
           ))}
         </div>
       </Card>
-
-      {/* Consolidated Multi-Branch P&L + Pre-Aggregated DailyStats Rollup */}
-      <div className="mb-6 grid gap-6 lg:grid-cols-2">
-        <Card>
-          <div className="flex items-center gap-2 border-b border-[#11305c] px-5 py-3.5">
-            <Building2 className="h-4 w-4 text-brand-300" />
-            <h2 className="text-sm font-semibold text-sky-50">
-              Consolidated Multi-Branch P&amp;L
-            </h2>
-          </div>
-          {branchPnl.length === 0 ? (
-            <EmptyState message="No branches configured." />
-          ) : (
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Branch</Th>
-                  <Th>Sales</Th>
-                  <Th>Revenue</Th>
-                  <Th className="text-right">Net Profit</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {branchPnl.map((b) => (
-                  <tr key={b.branchId}>
-                    <Td className="text-xs font-medium text-sky-50">{b.branchName}</Td>
-                    <Td className="font-mono text-xs tabular-nums">{b.salesCount}</Td>
-                    <Td className="font-mono text-xs tabular-nums">
-                      {formatMoney(b.revenueCents, settings.currency)}
-                    </Td>
-                    <Td className="text-right font-mono text-xs font-semibold text-emerald-300 tabular-nums">
-                      {formatMoney(b.netProfitCents, settings.currency)}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          )}
-        </Card>
-
-        <Card>
-          <div className="border-b border-[#11305c] px-5 py-3.5">
-            <h2 className="text-sm font-semibold text-sky-50">
-              Pre-Aggregated DailyStats Rollup ({dailyRollup.length} day(s))
-            </h2>
-          </div>
-          {dailyRollup.length === 0 ? (
-            <EmptyState message="No sales days in selected range." />
-          ) : (
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Date</Th>
-                  <Th>Receipts</Th>
-                  <Th>Revenue</Th>
-                  <Th className="text-right">Gross Profit</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {dailyRollup.slice(0, 7).map((d) => (
-                  <tr key={d.dateIso}>
-                    <Td className="font-mono text-xs text-sky-200">{d.dateIso}</Td>
-                    <Td className="font-mono text-xs tabular-nums">{d.salesCount}</Td>
-                    <Td className="font-mono text-xs tabular-nums">
-                      {formatMoney(d.revenueCents, settings.currency)}
-                    </Td>
-                    <Td className="text-right font-mono text-xs font-semibold text-brand-200 tabular-nums">
-                      {formatMoney(d.profitCents, settings.currency)}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          )}
-        </Card>
-      </div>
 
       {topDrugs.length > 0 && (
         <Card className="mb-6">

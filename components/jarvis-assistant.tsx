@@ -30,7 +30,7 @@ import {
 } from "@/lib/jarvis-nlp-ext";
 import type { AiLanguage } from "@/lib/pharmacy-types";
 import { usePharmacy, type JarvisCartQueueItem } from "./firebase-provider";
-import { Button, Card, StatusText } from "./ui";
+import { Button, Card } from "./ui";
 
 interface JarvisTurn {
   id: string;
@@ -38,7 +38,6 @@ interface JarvisTurn {
   text: string;
   navigatePath?: string;
   addToCartItems?: JarvisCartQueueItem[];
-  modelUsed?: string;
 }
 
 const QUICK_STARTERS: { label: string; query: string }[] = [
@@ -56,11 +55,19 @@ export function JarvisAssistant() {
     isAuthorized,
     isDemo,
     isOnline,
+    settings,
     drugsWithStock,
     stocks,
     sales,
+    returns,
+    shifts,
+    sessions,
+    auditEvents,
+    controlledRegister,
+    coldChainLogs,
     purchaseOrders,
     pettyExpenses,
+    aiProposals,
     agentDigest,
     jarvisOpen,
     setJarvisOpen,
@@ -141,7 +148,8 @@ export function JarvisAssistant() {
       ? drugsWithStock.find((d) => d.id === lastReferencedDrugId)?.name
       : undefined;
 
-    // Deterministic-First Router for Zero-Cost 0ms Triage, Regimen, Sig Calc, P&L, Pronoun Memory, or Offline/Demo Sandbox
+    // Deterministic-First Router for Zero-Cost 0ms Clinical, Ops, Security, P&L, or Offline/Demo Sandbox
+    const pendingProposalsCount = aiProposals.filter((p) => p.status === "PENDING").length;
     const localResult = runLocalJarvisCommand({
       query: clean,
       drugs: drugsWithStock,
@@ -152,12 +160,21 @@ export function JarvisAssistant() {
       stocks,
       purchaseOrders,
       pettyExpenses,
+      shifts,
+      auditEvents,
+      sessions,
+      returns,
+      controlledRegister,
+      coldChainLogs,
+      settings,
+      pendingProposalsCount,
     });
     if (localResult.referencedDrugId) {
       setLastReferencedDrugId(localResult.referencedDrugId);
     }
 
     const isDeterministicPriority =
+      localResult.intent === "BLOCKED_SECURITY" ||
       localResult.intent === "ADD_TO_CART" ||
       localResult.intent === "NAVIGATE" ||
       localResult.intent === "SIG_CALC" ||
@@ -165,7 +182,14 @@ export function JarvisAssistant() {
       localResult.intent === "TRIAGE" ||
       localResult.intent === "REGIMEN" ||
       localResult.intent === "REORDER_ADVICE" ||
-      localResult.intent === "EXPIRY_CHECK";
+      localResult.intent === "EXPIRY_CHECK" ||
+      localResult.intent === "EOD_READINESS" ||
+      localResult.intent === "HEALTH_PROBE" ||
+      localResult.intent === "SECURITY_AUDIT" ||
+      localResult.intent === "COLD_CHAIN" ||
+      localResult.intent === "STOCK_INTELLIGENCE" ||
+      localResult.intent === "STAFF_QUIZ" ||
+      localResult.intent === "BONUS_MATH";
 
     if (isDemo || !isOnline || forceLocal || isDeterministicPriority) {
       const replyTurnId = nextTurnId("a");
@@ -177,11 +201,6 @@ export function JarvisAssistant() {
           text: localResult.replyText,
           navigatePath: localResult.navigatePath,
           addToCartItems: localResult.addToCartItems,
-          modelUsed: isDemo
-            ? "Demo 200-Skill Engine ($0)"
-            : isDeterministicPriority
-              ? "Deterministic Fast-Path ($0)"
-              : "Offline Copilot Engine",
         },
       ]);
       return;
@@ -198,7 +217,6 @@ export function JarvisAssistant() {
           text: cachedReply,
           navigatePath: localResult.navigatePath,
           addToCartItems: localResult.addToCartItems,
-          modelUsed: "Semantic LRU Cache ($0)",
         },
       ]);
       return;
@@ -440,12 +458,10 @@ export function JarvisAssistant() {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-sky-50">
-                J.A.R.V.I.S Pharmacy Copilot
+                J.A.R.V.I.S Pharmacy Assistant
               </h2>
               <p className="text-[11px] text-sky-300/70">
-                {isDemo
-                  ? "Zero-Cost Demo Copilot · Press Ctrl+K anytime"
-                  : "Zero-PII Gemini Copilot · Press Ctrl+K anytime"}
+                Press Ctrl+K anytime
               </p>
             </div>
           </div>
@@ -500,7 +516,7 @@ export function JarvisAssistant() {
               </div>
               <div>
                 <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-sky-300/65">
-                  Screen-Aware Prompts ({pathname})
+                  Suggested Actions
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {screenPrompts.map((promptText) => (
@@ -543,9 +559,6 @@ export function JarvisAssistant() {
                     {turn.role === "user" ? "You" : "J.A.R.V.I.S"}
                   </span>
                   <div className="flex items-center gap-2">
-                    {turn.modelUsed && (
-                      <StatusText tone="neutral">{turn.modelUsed}</StatusText>
-                    )}
                     {turn.role === "assistant" && (
                       <button
                         type="button"

@@ -1,3 +1,4 @@
+import { runNightlySyntheticHealthProbe } from "./blaze-ops";
 import { verifyAuditChain } from "./crypto-audit";
 import { evaluateClinicalSafety } from "./clinical-safety";
 import { detectPromptInjectionAttempt, type SanitizedTelemetryDigest } from "./ai-sanitizer";
@@ -7,6 +8,10 @@ import {
 } from "./jarvis-clinical-skills";
 import {
   answerExecutiveFinancialQuestion,
+  computeBonusEffectiveCost,
+  computeDailySmartCycleCountList,
+  detectMarketShortageSignals,
+  predictColdChainDriftRisk,
   project30DayCashFlowRunway,
 } from "./jarvis-ops-finance-skills";
 import {
@@ -19,26 +24,35 @@ import {
 } from "./jarvis-nlp-ext";
 import { computeTrueNetProfitSummary } from "./pos-governance";
 import {
+  buildWeeklyThreatDigest,
+  computeDailyMerkleRoot,
+  traceRecalledBatchPatients,
+} from "./security-forensics";
+import {
   analyzeDeadStockRecovery,
   detectChronicDropoffs,
   detectSupplierPriceCreep,
 } from "./supply-chain-intelligence";
-import type {
-  AiLanguage,
-  AiProposalType,
-  AuditEventRecord,
-  BranchRecord,
-  DebtorRecord,
-  DrugWithLiveStock,
-  PettyExpenseRecord,
-  PharmacySettings,
-  PurchaseOrderItem,
-  PurchaseOrderRecord,
-  ReturnRecord,
-  SaleRecord,
-  ShiftRecord,
-  StockBatchRecord,
-  SupplierRecord,
+import {
+  type AiLanguage,
+  type AiProposalType,
+  type AuditEventRecord,
+  type BranchRecord,
+  type ColdChainLogRecord,
+  type ControlledRegisterRecord,
+  type DebtorRecord,
+  DEFAULT_SETTINGS,
+  type DrugWithLiveStock,
+  type PettyExpenseRecord,
+  type PharmacySettings,
+  type PurchaseOrderItem,
+  type PurchaseOrderRecord,
+  type ReturnRecord,
+  type SaleRecord,
+  type SessionRecord,
+  type ShiftRecord,
+  type StockBatchRecord,
+  type SupplierRecord,
 } from "./pharmacy-types";
 
 export interface GeneratedProposalDraft {
@@ -83,6 +97,13 @@ export type LocalJarvisIntent =
   | "REGIMEN"
   | "FINANCIAL_QA"
   | "SIG_CALC"
+  | "EOD_READINESS"
+  | "HEALTH_PROBE"
+  | "SECURITY_AUDIT"
+  | "COLD_CHAIN"
+  | "STOCK_INTELLIGENCE"
+  | "STAFF_QUIZ"
+  | "BONUS_MATH"
   | "BLOCKED_SECURITY"
   | "GENERAL";
 
@@ -560,6 +581,14 @@ export function runLocalJarvisCommand(params: {
   stocks?: StockBatchRecord[];
   purchaseOrders?: PurchaseOrderRecord[];
   pettyExpenses?: PettyExpenseRecord[];
+  shifts?: ShiftRecord[];
+  auditEvents?: AuditEventRecord[];
+  sessions?: SessionRecord[];
+  returns?: ReturnRecord[];
+  controlledRegister?: ControlledRegisterRecord[];
+  coldChainLogs?: ColdChainLogRecord[];
+  settings?: PharmacySettings;
+  pendingProposalsCount?: number;
 }): LocalJarvisResponse {
   const q = params.query.trim();
   const lower = q.toLowerCase();
@@ -570,6 +599,135 @@ export function runLocalJarvisCommand(params: {
     return {
       intent: "BLOCKED_SECURITY",
       replyText: injection.reason || "Request blocked by security policy.",
+    };
+  }
+
+  // Skill 146: Closing-Bell EOD Reconciliation Agent
+  if (/\b(eod|closing\s*bell|end\s*of\s*day|close\s*checklist|closing\s*checklist)\b/i.test(lower)) {
+    const eod = runClosingBellEodChecklist({
+      shifts: params.shifts ?? [],
+      stocks: params.stocks ?? [],
+      auditEvents: params.auditEvents ?? [],
+      pendingProposalsCount: params.pendingProposalsCount ?? params.digest.topProposals.length,
+    });
+    return {
+      intent: "EOD_READINESS",
+      navigatePath: "/operations",
+      replyText: [
+        `Closing-Bell EOD Readiness: ${eod.scorePct}% (${eod.readyToClose ? "Ready to Close" : "Attention Needed"})`,
+        ...eod.items.map((it) => `• ${it.passed ? "PASS" : "CHECK"} — ${it.label}: ${it.detail}`),
+      ].join("\n"),
+    };
+  }
+
+  // Logic 99: Nightly Synthetic Health Probe
+  if (/\b(health\s*probe|system\s*health|synthetic\s*probe|integrity\s*check)\b/i.test(lower)) {
+    const probe = runNightlySyntheticHealthProbe({
+      auditEvents: params.auditEvents ?? [],
+      stocks: params.stocks ?? [],
+      drugsWithStock: params.drugs,
+      settings: params.settings ?? DEFAULT_SETTINGS,
+    });
+    return {
+      intent: "HEALTH_PROBE",
+      replyText: [
+        `System Health Score: ${probe.healthScore}/100`,
+        ...probe.checks.map((c) => `• [${c.status}] ${c.name}: ${c.detail}`),
+      ].join("\n"),
+    };
+  }
+
+  // Skill 080 + Merkle Root + Zero-Trust Forensics
+  if (/\b(threat\s*digest|fraud|merkle|impossible\s*travel|smurfing|audit\s*chain|security\s*digest)\b/i.test(lower)) {
+    const events = params.auditEvents ?? [];
+    const chain = verifyAuditChain(events);
+    const merkle = computeDailyMerkleRoot(events);
+    const threat = buildWeeklyThreatDigest({
+      sales: params.sales ?? [],
+      returns: params.returns ?? [],
+      shifts: params.shifts ?? [],
+      sessions: params.sessions ?? [],
+      controlledRegister: params.controlledRegister ?? [],
+      auditChainIntact: chain.intact,
+    });
+    return {
+      intent: "SECURITY_AUDIT",
+      navigatePath: "/audit",
+      replyText: `${threat.summaryLine}\n• SHA-256 Chain: ${chain.intact ? `Intact (${chain.validLinks}/${chain.chainedEvents} links)` : `${chain.brokenIds.length} break(s) flagged`}\n• Daily Merkle Root (${merkle.dateUtc}): ${merkle.merkleRoot.slice(0, 24)}...`,
+    };
+  }
+
+  // Skill 054 & Logic 11: Cold-Chain Drift & Temperature Guard
+  if (/\b(cold\s*chain|fridge|refrigerator|temperature|excursion)\b/i.test(lower)) {
+    const drift = predictColdChainDriftRisk(params.coldChainLogs ?? []);
+    return {
+      intent: "COLD_CHAIN",
+      navigatePath: "/stock",
+      replyText: drift.message,
+    };
+  }
+
+  // Logic 74: NMRA Batch Recall Patient Trace
+  if (/\b(batch\s*recall|recall\s*trace)\b/i.test(lower) || /\brecall\s+([a-z0-9\-]+)\b/i.test(lower)) {
+    const match = q.match(/\brecall(?:\s+batch)?\s+([a-z0-9\-]+)/i);
+    const batchQuery = match?.[1] || "";
+    const trace = traceRecalledBatchPatients(
+      batchQuery,
+      params.stocks ?? [],
+      params.sales ?? [],
+      params.controlledRegister ?? [],
+    );
+    return {
+      intent: "STOCK_INTELLIGENCE",
+      navigatePath: "/stock",
+      replyText: batchQuery
+        ? `Batch Recall Trace (${batchQuery}): ${trace.matchingStockIds.length} lot(s) on file, ${trace.affectedDrugIds.length} affected SKU(s), ${trace.impactedSales.length} impacted sale/register record(s).`
+        : "Specify a manufacturer batch number (e.g. 'recall LOT-2026-01') to trace impacted lots and patients.",
+    };
+  }
+
+  // Skill 049: Bonus / Free-Goods Effective Unit Cost Analyzer
+  const bonusMatch = lower.match(/(\d+)\s*(?:paid|buy|\+)\s*(\d+)\s*free/i);
+  if (bonusMatch || /\b(free\s*goods|bonus\s*cost|bonus\s*unit)\b/i.test(lower)) {
+    const paidQty = bonusMatch ? Number(bonusMatch[1]) : 10;
+    const freeBonusQty = bonusMatch ? Number(bonusMatch[2]) : 2;
+    const refDrug = params.drugs[0];
+    const sellCents = refDrug?.price ?? 200;
+    const costCents = Math.round(sellCents * 0.7);
+    const res = computeBonusEffectiveCost({
+      paidQty,
+      freeBonusQty,
+      invoiceUnitCostCents: costCents,
+      sellingPriceCents: sellCents,
+    });
+    return {
+      intent: "BONUS_MATH",
+      replyText: `Bonus Deal (${paidQty} paid + ${freeBonusQty} free): Effective unit cost drops to ${params.digest.currency} ${(res.effectiveUnitCostCents / 100).toFixed(2)} (saving ${params.digest.currency} ${(res.savingsPerUnitCents / 100).toFixed(2)}/unit, effective margin ${res.effectiveMarginPct}%).`,
+    };
+  }
+
+  // Dead Stock, Shortage Radar & Smart Top-5 Cycle Count
+  if (/\b(dead\s*stock|shortage\s*radar|market\s*shortage|cycle\s*count)\b/i.test(lower)) {
+    const cycle = computeDailySmartCycleCountList(params.drugs, params.sales ?? [], 5);
+    const shortages = detectMarketShortageSignals(params.drugs, params.purchaseOrders ?? []);
+    const dead = analyzeDeadStockRecovery(params.drugs, params.stocks ?? [], params.sales ?? [], 60);
+    return {
+      intent: "STOCK_INTELLIGENCE",
+      navigatePath: "/stock",
+      replyText: [
+        `• Daily Smart Cycle Count (Top ${cycle.length}): ${cycle.map((c) => `${c.drugName} (${c.available})`).join(", ") || "None"}`,
+        `• Market Shortage Radar: ${shortages.length} SKU(s) at low supply (${shortages.slice(0, 3).map((s) => s.drugName).join(", ") || "None"})`,
+        `• 60d Dead Stock Capital: ${dead.length} SKU(s) (${params.digest.currency} ${(dead.reduce((s, d) => s + d.capitalTiedCents, 0) / 100).toFixed(2)})`,
+      ].join("\n"),
+    };
+  }
+
+  // Skill 197: Staff Competency Micro-Quiz
+  if (/\b(quiz|competency|staff\s*training)\b/i.test(lower)) {
+    const sample = STAFF_COMPETENCY_QUIZ[0];
+    return {
+      intent: "STAFF_QUIZ",
+      replyText: `Clinical Safety Quiz (${STAFF_COMPETENCY_QUIZ.length} questions):\nQ: ${sample.question}\nAnswer: ${sample.options[sample.correctIndex]} — ${sample.explanation}`,
     };
   }
 

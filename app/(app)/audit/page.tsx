@@ -4,7 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   FileSpreadsheet,
-  Fingerprint,
   Link2,
   Search,
   ShieldAlert,
@@ -23,7 +22,6 @@ import { verifyAuditChain } from "@/lib/crypto-audit";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import {
   buildWeeklyThreatDigest,
-  computeDailyMerkleRoot,
   computeStaffDiscountFraudRisk,
   detectImpossibleTravelAnomaly,
   evaluateNoSaleDrawerAnomaly,
@@ -114,7 +112,6 @@ function AuditView() {
   const [actionGroup, setActionGroup] = useState<string>("ALL");
   const [actorFilter, setActorFilter] = useState<string>("ALL");
 
-  // Clear live unread badge while Owner is viewing the Audit Trail
   useEffect(() => {
     markAuditRead();
   }, [auditEvents.length, markAuditRead]);
@@ -128,7 +125,6 @@ function AuditView() {
   }, [auditEvents]);
 
   const chainCheck = useMemo(() => verifyAuditChain(auditEvents), [auditEvents]);
-  const merkleDigest = useMemo(() => computeDailyMerkleRoot(auditEvents), [auditEvents]);
   const fraudScores = useMemo(
     () => computeStaffDiscountFraudRisk(sales, returns, shifts),
     [sales, returns, shifts],
@@ -154,6 +150,13 @@ function AuditView() {
     [sales, returns, shifts, sessions, controlledRegister, chainCheck.intact],
   );
   const cashierVariances = useMemo(() => profileCashierShiftVariances(shifts), [shifts]);
+
+  const highRiskStaff = fraudScores.filter((s) => s.riskScore >= 50);
+  const hasSecurityAlert =
+    threatDigest.threatLevel !== "LOW" ||
+    noSaleStats.flagged ||
+    impossibleTravel.anomalies.length > 0 ||
+    highRiskStaff.length > 0;
 
   const stats = useMemo(() => {
     const startOfToday = new Date();
@@ -237,11 +240,11 @@ function AuditView() {
   return (
     <>
       <PageHeader
-        title="Immutable Audit Trail & Forensics"
+        title="Immutable Audit Trail"
         subtitle={
           isDemo
-            ? "Character-level user change tracking & fraud telemetry in Demo Sandbox (isolated from production DB)"
-            : "Character-level user change tracking & cryptographic Merkle root recorded in suwaseva-db"
+            ? "Character-level user change tracking in Demo Sandbox"
+            : "Character-level user change tracking recorded in suwaseva-db"
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
@@ -279,10 +282,6 @@ function AuditView() {
                   ? `SHA-256 Tamper-Evident Chain Integrity Verified (${chainCheck.validLinks}/${chainCheck.chainedEvents} linked events)`
                   : `Audit Chain Tampering Detected (${chainCheck.brokenIds.length} broken link(s))`}
               </p>
-              <p className="mt-0.5 font-mono text-[11px] text-sky-200/80">
-                Daily Merkle Root ({merkleDigest.dateUtc} · {merkleDigest.leafCount} leaves):{" "}
-                {merkleDigest.merkleRoot.slice(0, 28)}...
-              </p>
             </div>
           </div>
           <StatusText tone={chainCheck.intact ? "success" : "danger"}>
@@ -291,131 +290,36 @@ function AuditView() {
         </div>
       </Card>
 
-      {/* Weekly Executive Threat & Compliance Digest (Skill 080) */}
-      <Card
-        className={`mb-4 p-4 ${
-          threatDigest.threatLevel === "LOW"
-            ? "border-[#14396b]"
-            : threatDigest.threatLevel === "ELEVATED"
-              ? "border-amber-400/45 bg-amber-500/10"
-              : "border-rose-400/50 bg-rose-500/15"
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-sky-50">
-              <ShieldCheck className="h-4 w-4 text-brand-300" />
-              Weekly Executive Threat &amp; Compliance Digest
-            </div>
-            <p className="text-sky-200/85">{threatDigest.summaryLine}</p>
-            <div className="flex flex-wrap gap-3 font-mono text-[11px] text-sky-300/80">
-              <span>After-Hours: {threatDigest.afterHoursCount}</span>
-              <span>Split-Bills: {threatDigest.splitBillCount}</span>
-              <span>S2/S3 Smurfing: {threatDigest.controlledSmurfingCount}</span>
-              <span>Repeated Rx: {threatDigest.repeatedRxCount}</span>
-              <span>Travel Alerts: {threatDigest.impossibleTravelCount}</span>
-              {cashierVariances.length > 0 && (
-                <span>
-                  Shift Shortage Pattern:{" "}
-                  {cashierVariances.filter((v) => v.shortagePattern).length} staff
-                </span>
+      {hasSecurityAlert && (
+        <Card className="mb-4 border-amber-400/45 bg-amber-500/10 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-semibold text-amber-100">
+                <ShieldAlert className="h-4 w-4 text-amber-300" />
+                Security Alert ({threatDigest.threatLevel})
+              </div>
+              <p className="text-amber-100/90">{threatDigest.summaryLine}</p>
+              {noSaleStats.flagged && <p className="text-rose-200">{noSaleStats.message}</p>}
+              {impossibleTravel.anomalies.map((an) => (
+                <p key={an.uid} className="text-rose-200">
+                  {an.userName}: {an.reason}
+                </p>
+              ))}
+              {highRiskStaff.map((sc) => (
+                <p key={sc.uid} className="text-amber-200">
+                  {sc.name}: Discount/Return anomaly score {sc.riskScore}/100
+                </p>
+              ))}
+              {cashierVariances.some((v) => v.shortagePattern) && (
+                <p className="text-amber-200">
+                  Repeated shift drawer shortage pattern detected for{" "}
+                  {cashierVariances.filter((v) => v.shortagePattern).length} staff account(s).
+                </p>
               )}
             </div>
           </div>
-          <StatusText
-            tone={
-              threatDigest.threatLevel === "LOW"
-                ? "success"
-                : threatDigest.threatLevel === "ELEVATED"
-                  ? "warning"
-                  : "danger"
-            }
-          >
-            Threat: {threatDigest.threatLevel}
-          </StatusText>
-        </div>
-      </Card>
-
-      {/* Zero-Trust Forensic Anomaly Summary */}
-      <div className="mb-4 grid gap-4 lg:grid-cols-2">
-        <Card className="space-y-3 p-4">
-          <div className="flex items-center justify-between border-b border-[#11305c] pb-2">
-            <div className="flex items-center gap-2">
-              <Fingerprint className="h-4 w-4 text-brand-300" />
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-sky-100">
-                Staff Discount, Return &amp; Drawer Fraud Scorecard
-              </h2>
-            </div>
-            <StatusText tone={noSaleStats.flagged ? "danger" : "success"}>
-              {noSaleStats.flagged ? "No-Sale Spike" : "Drawer Cadence OK"}
-            </StatusText>
-          </div>
-          <p className="text-xs text-sky-300/80">{noSaleStats.message}</p>
-          {fraudScores.length === 0 ? (
-            <p className="text-xs text-sky-300/70">No staff POS activity recorded yet.</p>
-          ) : (
-            <div className="space-y-1.5">
-              {fraudScores.slice(0, 4).map((sc) => (
-                <div
-                  key={sc.uid}
-                  className="flex items-center justify-between rounded border border-[#14396b] bg-[#04142b] px-3 py-1.5 text-xs"
-                >
-                  <span className="font-medium text-sky-50">{sc.name}</span>
-                  <span className="font-mono text-sky-300/80">
-                    Disc≥15%: {sc.highDiscountCount} · Ret: {sc.returnsCount} · Risk:{" "}
-                    <strong
-                      className={
-                        sc.riskScore >= 50
-                          ? "text-rose-300"
-                          : sc.riskScore >= 25
-                            ? "text-amber-300"
-                            : "text-emerald-300"
-                      }
-                    >
-                      {sc.riskScore}/100
-                    </strong>
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
         </Card>
-
-        <Card className="space-y-3 p-4">
-          <div className="flex items-center justify-between border-b border-[#11305c] pb-2">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="h-4 w-4 text-brand-300" />
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-sky-100">
-                Concurrent Multi-Terminal / Impossible-Travel Monitor
-              </h2>
-            </div>
-            <StatusText
-              tone={impossibleTravel.anomalies.length === 0 ? "success" : "danger"}
-            >
-              {impossibleTravel.anomalies.length === 0
-                ? "Zero Anomalies"
-                : `${impossibleTravel.anomalies.length} Flagged`}
-            </StatusText>
-          </div>
-          {impossibleTravel.anomalies.length === 0 ? (
-            <p className="text-xs text-sky-200/80">
-              All active authenticated staff tokens originate from single consistent browser/branch terminals.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {impossibleTravel.anomalies.map((an) => (
-                <div
-                  key={an.uid}
-                  className="rounded border border-rose-400/40 bg-rose-500/15 p-2.5 text-xs text-rose-100"
-                >
-                  <p className="font-semibold">{an.userName}</p>
-                  <p>{an.reason}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      </div>
+      )}
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-4">

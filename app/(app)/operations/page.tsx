@@ -4,7 +4,6 @@ import { useCallback, useMemo, useState } from "react";
 import {
   ArrowRightLeft,
   Building2,
-  CalendarClock,
   CheckCircle2,
   Clock,
   DollarSign,
@@ -13,19 +12,14 @@ import {
   Receipt,
   ShieldAlert,
   ShieldCheck,
-  Users,
   XCircle,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
 import { buildCsv, downloadCsv } from "@/lib/csv";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { ShiftRecord } from "@/lib/pharmacy-types";
-import { checkSafeDropThreshold, computeSupplierApAging } from "@/lib/pos-governance";
-import { checkPharmacistOnDutyGate } from "@/lib/security-forensics";
-import {
-  computeHourlyTrafficAndShiftPlan,
-  computeInTransitEscrowSummary,
-} from "@/lib/supply-chain-intelligence";
+import { checkSafeDropThreshold } from "@/lib/pos-governance";
+import { computeInTransitEscrowSummary } from "@/lib/supply-chain-intelligence";
 import {
   Button,
   Card,
@@ -50,8 +44,6 @@ export default function OperationsPage() {
     branches,
     stockTransfers,
     drugs,
-    suppliers,
-    purchaseOrders,
     pettyExpenses,
     activeBranchId,
     settings,
@@ -65,7 +57,7 @@ export default function OperationsPage() {
     recordCsvExport,
   } = usePharmacy();
 
-  const [tab, setTab] = useState<"shifts" | "branches" | "petty" | "planning">("shifts");
+  const [tab, setTab] = useState<"shifts" | "branches" | "petty">("shifts");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -103,16 +95,10 @@ export default function OperationsPage() {
     [shifts, selfUid],
   );
 
-  const pharmacistGate = useMemo(() => checkPharmacistOnDutyGate(shifts), [shifts]);
   const escrowSummary = useMemo(
     () => computeInTransitEscrowSummary(stockTransfers),
     [stockTransfers],
   );
-  const apAging = useMemo(
-    () => computeSupplierApAging(purchaseOrders, suppliers),
-    [purchaseOrders, suppliers],
-  );
-  const hourlyTraffic = useMemo(() => computeHourlyTrafficAndShiftPlan(sales), [sales]);
 
   const computeLiveExpectedCashCents = useCallback(
     (shift: ShiftRecord): number => {
@@ -317,31 +303,22 @@ export default function OperationsPage() {
     <>
       <PageHeader
         title="Shift Handover & Multi-Branch Operations"
-        subtitle="Cash drawer reconciliation, Pharmacist-on-Duty license gate, petty cash ledger, AP aging & inter-branch escrow"
+        subtitle="Cash drawer reconciliation, petty cash ledger & inter-branch stock transfers"
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusText tone={pharmacistGate.verified ? "success" : "warning"}>
-              {pharmacistGate.verified
-                ? `Duty License Verified (${pharmacistGate.activeLicenseNo})`
-                : pharmacistGate.cashierName
-                  ? `Open Shift (${pharmacistGate.cashierName}) · Add License Ref`
-                  : "No Open Pharmacist Shift"}
-            </StatusText>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={shifts.length === 0}
-              onClick={() => void exportShiftsCsv()}
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              Export Shifts CSV
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={shifts.length === 0}
+            onClick={() => void exportShiftsCsv()}
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Export Shifts CSV
+          </Button>
         }
       />
 
       <Card className="mb-5 p-2">
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
           {(
             [
               ["shifts", `Cashier Shifts (${shifts.length})`, DollarSign],
@@ -351,7 +328,6 @@ export default function OperationsPage() {
                 Building2,
               ],
               ["petty", `Petty Cash (${pettyExpenses.length})`, Receipt],
-              ["planning", "AP Aging & Shift Planner", CalendarClock],
             ] as const
           ).map(([key, label, Icon]) => (
             <button
@@ -939,77 +915,6 @@ export default function OperationsPage() {
                 </tbody>
               </Table>
             )}
-          </Card>
-        </div>
-      )}
-
-      {tab === "planning" && (
-        <div className="grid gap-6 lg:grid-cols-2">
-          {/* Supplier AP Aging Calendar (Logic 63) */}
-          <Card>
-            <div className="border-b border-[#11305c] px-5 py-3.5">
-              <h2 className="text-sm font-semibold text-sky-50">
-                Supplier Credit Terms &amp; AP Aging Calendar
-              </h2>
-            </div>
-            {apAging.length === 0 ? (
-              <EmptyState message="No open or received supplier purchase orders." />
-            ) : (
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>PO No.</Th>
-                    <Th>Supplier</Th>
-                    <Th>Due Date</Th>
-                    <Th className="text-right">Payable</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {apAging.map((item) => (
-                    <tr key={item.poId}>
-                      <Td className="font-mono text-xs text-brand-200">{item.poNumber}</Td>
-                      <Td className="text-xs text-sky-50">{item.supplierName}</Td>
-                      <Td className="text-xs">
-                        <StatusText tone={item.overdue ? "danger" : "neutral"}>
-                          {item.dueDate.toLocaleDateString()} ({item.daysRemaining}d)
-                        </StatusText>
-                      </Td>
-                      <Td className="text-right font-mono text-xs font-semibold text-sky-100 tabular-nums">
-                        {formatMoney(item.totalCostCents, settings.currency)}
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            )}
-          </Card>
-
-          {/* Hourly Peak Traffic & Shift Planner (Logic 47) */}
-          <Card className="p-5">
-            <div className="mb-3 flex items-center gap-2 border-b border-[#11305c] pb-3">
-              <Users className="h-4 w-4 text-brand-300" />
-              <h2 className="text-sm font-semibold text-sky-50">
-                Hourly Counter Traffic &amp; Pharmacist Shift Planner
-              </h2>
-            </div>
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-              {hourlyTraffic
-                .filter((h) => h.hour >= 7 && h.hour <= 22)
-                .map((h) => (
-                  <div
-                    key={h.hour}
-                    className="rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 text-xs"
-                  >
-                    <p className="font-mono font-semibold text-brand-300">
-                      {String(h.hour).padStart(2, "0")}:00
-                    </p>
-                    <p className="mt-0.5 text-sky-100">{h.count} sale(s)</p>
-                    <p className="text-[10px] text-emerald-300">
-                      Rec: {h.recommendedStaff} staff
-                    </p>
-                  </div>
-                ))}
-            </div>
           </Card>
         </div>
       )}

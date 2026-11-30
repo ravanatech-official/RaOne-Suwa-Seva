@@ -3,9 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
-  ClipboardCheck,
   FileSpreadsheet,
-  HeartPulse,
   Plus,
   RotateCcw,
   Scale,
@@ -16,9 +14,7 @@ import {
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
 import { PiiWatermarkBadge } from "@/components/security-overlays";
-import { verifyAuditChain } from "@/lib/crypto-audit";
 import { buildCsv, downloadCsv } from "@/lib/csv";
-import { generateNmraAdrDraft } from "@/lib/jarvis-nlp-ext";
 import { formatMoney, fromCents, toCents } from "@/lib/money";
 import { SaleItemRecord } from "@/lib/pharmacy-types";
 import {
@@ -28,10 +24,8 @@ import {
 } from "@/lib/pos-governance";
 import {
   buildControlledRunningBalanceLedger,
-  buildNmraGspComplianceRows,
   checkSelfRefundViolation,
 } from "@/lib/security-forensics";
-import { computeZeroPiiPrescriberTrends } from "@/lib/pos-governance";
 import {
   Button,
   Card,
@@ -58,8 +52,6 @@ export default function CompliancePage() {
     drugsWithStock,
     controlledRegister,
     narcoticWastage,
-    coldChainLogs,
-    auditEvents,
     patientFamilies,
     loyaltyCustomers,
     deliveries,
@@ -74,7 +66,7 @@ export default function CompliancePage() {
   } = usePharmacy();
 
   const [tab, setTab] = useState<
-    "returns" | "narcotics" | "patients" | "deliveries" | "adr"
+    "returns" | "narcotics" | "patients" | "deliveries"
   >("returns");
 
   // Returns Form State
@@ -113,14 +105,6 @@ export default function CompliancePage() {
   const [delivPhone, setDelivPhone] = useState("");
   const [delivAddress, setDelivAddress] = useState("");
   const [delivRider, setDelivRider] = useState("");
-
-  // Guided NMRA ADR Draft state
-  const [adrDrugName, setAdrDrugName] = useState("");
-  const [adrBatchNo, setAdrBatchNo] = useState("");
-  const [adrAge, setAdrAge] = useState("Adult (45 yrs)");
-  const [adrSeverity, setAdrSeverity] = useState<"MILD" | "MODERATE" | "SEVERE">("MODERATE");
-  const [adrReaction, setAdrReaction] = useState("");
-  const [adrDraftText, setAdrDraftText] = useState("");
 
   const effectiveSaleId = selectedSaleId || sales[0]?.id || "";
   const targetSale = useMemo(
@@ -208,11 +192,6 @@ export default function CompliancePage() {
         wastage: narcoticWastage,
       }),
     [controlledDrugs, stocks, controlledRegister, narcoticWastage],
-  );
-
-  const prescriberTrends = useMemo(
-    () => computeZeroPiiPrescriberTrends(controlledRegister),
-    [controlledRegister],
   );
 
   const subscriptionQueue = useMemo(
@@ -385,20 +364,6 @@ export default function CompliancePage() {
     }
   }
 
-  async function exportNmraGspInspectionCsv() {
-    const chain = verifyAuditChain(auditEvents);
-    const rows = buildNmraGspComplianceRows({
-      controlledRegister,
-      wastage: narcoticWastage,
-      coldChainLogsCount: coldChainLogs.length,
-      auditChainIntact: chain.intact,
-    });
-    downloadCsv(
-      `raone-nmra-gsp-inspection-${new Date().toISOString().slice(0, 10)}.csv`,
-      buildCsv(rows[0], rows.slice(1)),
-    );
-    await recordCsvExport("NMRA GSP Inspection Bundle", rows.length - 1);
-  }
 
   async function exportReturnsCsv() {
     const headers = [
@@ -434,18 +399,10 @@ export default function CompliancePage() {
     <>
       <PageHeader
         title="Clinical Governance, NMRA Narcotics & Patient Care"
-        subtitle="Credit notes, statutory Schedule II/III running balances, family care graphs, chronic packs & courier OTP dispatch"
+        subtitle="Credit notes, statutory Schedule II/III register, family care graphs & courier OTP dispatch"
         action={
           <div className="flex flex-wrap items-center gap-2">
             <PiiWatermarkBadge />
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void exportNmraGspInspectionCsv()}
-            >
-              <ClipboardCheck className="h-4 w-4 text-emerald-300" />
-              NMRA GSP Inspection Export
-            </Button>
             {tab === "returns" && (
               <Button
                 type="button"
@@ -462,14 +419,13 @@ export default function CompliancePage() {
       />
 
       <Card className="mb-5 p-2">
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
           {(
             [
               ["returns", `Returns (${returns.length})`, RotateCcw],
               ["narcotics", `NMRA S2/S3 (${controlledRegister.length})`, ShieldAlert],
               ["patients", `Families & Chronic (${patientFamilies.length})`, Users],
               ["deliveries", `Deliveries (${deliveries.length})`, Truck],
-              ["adr", "NMRA ADR Draft", HeartPulse],
             ] as const
           ).map(([key, label, Icon]) => (
             <button
@@ -777,29 +733,6 @@ export default function CompliancePage() {
             </Card>
           </div>
 
-          {/* Zero-PII Prescriber Trends */}
-          {prescriberTrends.length > 0 && (
-            <Card className="p-4">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-sky-300/80">
-                Zero-PII Prescriber Dispensing Trends (Stock Planning Only)
-              </p>
-              <div className="grid gap-3 sm:grid-cols-3">
-                {prescriberTrends.slice(0, 6).map((t) => (
-                  <div
-                    key={t.doctorRegNo}
-                    className="rounded-lg border border-[#14396b] bg-[#04142b] p-3 text-xs"
-                  >
-                    <p className="font-mono font-semibold text-brand-200">
-                      {t.doctorRegNo} · {t.totalDispenses} Rx
-                    </p>
-                    <p className="mt-1 text-sky-200/80">
-                      {t.topMedicines.join(", ")}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          )}
 
           {/* Narcotic Wastage History */}
           {narcoticWastage.length > 0 && (
@@ -1206,85 +1139,6 @@ export default function CompliancePage() {
                 </tbody>
               </Table>
             )}
-          </Card>
-        </div>
-      )}
-
-      {tab === "adr" && (
-        <div className="grid gap-6 lg:grid-cols-2">
-          <Card className="space-y-3 p-5">
-            <div className="border-b border-[#11305c] pb-2.5">
-              <h2 className="text-sm font-semibold text-sky-50">
-                Guided NMRA Adverse Drug Reaction (ADR) Intake Draft
-              </h2>
-            </div>
-            <Input
-              label="Suspected Medicine"
-              value={adrDrugName}
-              onChange={(e) => setAdrDrugName(e.target.value)}
-              placeholder={drugs[0]?.name || "Amoxicillin 500mg"}
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <Input
-                label="Batch Number"
-                value={adrBatchNo}
-                onChange={(e) => setAdrBatchNo(e.target.value)}
-                placeholder="LOT-2026-01"
-              />
-              <Input
-                label="Patient Age Group"
-                value={adrAge}
-                onChange={(e) => setAdrAge(e.target.value)}
-              />
-            </div>
-            <Select
-              label="Severity Classification"
-              value={adrSeverity}
-              onChange={(e) =>
-                setAdrSeverity(e.target.value as "MILD" | "MODERATE" | "SEVERE")
-              }
-            >
-              <option value="MILD">MILD</option>
-              <option value="MODERATE">MODERATE</option>
-              <option value="SEVERE">SEVERE</option>
-            </Select>
-            <textarea
-              rows={3}
-              value={adrReaction}
-              onChange={(e) => setAdrReaction(e.target.value)}
-              placeholder="Describe observed skin rash, GI distress, anaphylaxis symptoms..."
-              className="w-full rounded-lg border border-[#1a4885] bg-[#04142b] px-3 py-2 text-xs text-sky-50 outline-none focus:border-brand-400"
-            />
-            <Button
-              type="button"
-              onClick={() =>
-                setAdrDraftText(
-                  generateNmraAdrDraft({
-                    drugName: adrDrugName || drugs[0]?.name || "Suspected Medicine",
-                    batchNo: adrBatchNo,
-                    patientAge: adrAge,
-                    reactionSummary: adrReaction || "Observed adverse reaction reported.",
-                    severity: adrSeverity,
-                    reporterName: profile
-                      ? `${profile.firstName} ${profile.lastName}`
-                      : "Duty Pharmacist",
-                  }),
-                )
-              }
-            >
-              <HeartPulse className="h-4 w-4" />
-              Generate NMRA ADR Form Draft
-            </Button>
-          </Card>
-
-          <Card className="space-y-3 p-5">
-            <h2 className="text-sm font-semibold text-sky-50">
-              Generated Pharmacovigilance Report Draft
-            </h2>
-            <pre className="min-h-[220px] whitespace-pre-wrap rounded-lg border border-[#14396b] bg-[#04142b] p-4 font-mono text-xs text-sky-100">
-              {adrDraftText ||
-                "Fill in the ADR details on the left and click Generate NMRA ADR Form Draft."}
-            </pre>
           </Card>
         </div>
       )}

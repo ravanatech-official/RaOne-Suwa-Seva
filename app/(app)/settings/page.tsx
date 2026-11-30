@@ -4,10 +4,7 @@ import { useState } from "react";
 import {
   BellRing,
   CheckCircle2,
-  Cpu,
   Database,
-  Flag,
-  Gauge,
   KeyRound,
   QrCode,
   RefreshCw,
@@ -18,17 +15,9 @@ import {
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
 import { StepUpAuthModal } from "@/components/security-overlays";
-import {
-  getBlazeReadBudgetStatus,
-  parseCanaryFeatureFlags,
-} from "@/lib/blaze-ops";
 import { auth, FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID } from "@/lib/firebase";
 import { fromCents, SUPPORTED_CURRENCIES, toCents } from "@/lib/money";
 import { FIELD_LIMITS, PharmacySettings } from "@/lib/pharmacy-types";
-import {
-  getBrowserTerminalId,
-  isTerminalWhitelisted,
-} from "@/lib/security-forensics";
 import {
   Button,
   Card,
@@ -81,15 +70,8 @@ function SettingsForm({
   const [enableAutoBlurPrivacy, setEnableAutoBlurPrivacy] = useState(
     Boolean(initialSettings.enableAutoBlurPrivacy),
   );
-  const [dailyReadBudgetLimit, setDailyReadBudgetLimit] = useState(
-    String(initialSettings.dailyReadBudgetLimit ?? 45000),
-  );
   const [vatRatePct, setVatRatePct] = useState(String(initialSettings.vatRatePct ?? 0));
   const [mdrRatePct, setMdrRatePct] = useState(String(initialSettings.mdrRatePct ?? 2.5));
-  const [canaryFlags, setCanaryFlags] = useState(initialSettings.canaryFlags || "");
-  const [whitelistedTerminals, setWhitelistedTerminals] = useState(
-    initialSettings.whitelistedTerminals || "",
-  );
   const [closedThroughMonth, setClosedThroughMonth] = useState(
     initialSettings.closedThroughMonth || "",
   );
@@ -109,7 +91,6 @@ function SettingsForm({
     const maxDisc = Number(maxDiscountPct);
     const loyalty = Number(loyaltyEarnRate);
     const marginFloor = Number(minMarginFloorPct);
-    const readBudget = Number(dailyReadBudgetLimit);
     const vat = Number(vatRatePct);
     const mdr = Number(mdrRatePct);
 
@@ -159,11 +140,11 @@ function SettingsForm({
         minMarginFloorPct: Number.isFinite(marginFloor) ? marginFloor : 8,
         safeDropThresholdCents: safeDropCents,
         enableAutoBlurPrivacy,
-        dailyReadBudgetLimit: Math.max(1000, Math.round(readBudget || 45000)),
+        dailyReadBudgetLimit: initialSettings.dailyReadBudgetLimit ?? 45000,
         vatRatePct: Number.isFinite(vat) ? vat : 0,
         mdrRatePct: Number.isFinite(mdr) ? mdr : 2.5,
-        canaryFlags: canaryFlags.trim(),
-        whitelistedTerminals: whitelistedTerminals.trim(),
+        canaryFlags: initialSettings.canaryFlags || "",
+        whitelistedTerminals: initialSettings.whitelistedTerminals || "",
         closedThroughMonth: closedThroughMonth.trim(),
       });
       setSavedNotice(true);
@@ -321,7 +302,7 @@ function SettingsForm({
             />
           </div>
 
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Input
               label="Min Margin Floor (%)"
               type="number"
@@ -338,14 +319,6 @@ function SettingsForm({
               step="1"
               value={safeDropThreshold}
               onChange={(e) => setSafeDropThreshold(e.target.value)}
-            />
-            <Input
-              label="Blaze Daily Read Budget"
-              type="number"
-              min="1000"
-              step="500"
-              value={dailyReadBudgetLimit}
-              onChange={(e) => setDailyReadBudgetLimit(e.target.value)}
             />
           </div>
 
@@ -373,21 +346,6 @@ function SettingsForm({
               value={closedThroughMonth}
               onChange={(e) => setClosedThroughMonth(e.target.value)}
               placeholder="e.g. 2026-10"
-            />
-          </div>
-
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Input
-              label="Canary Feature Flags (comma-separated)"
-              value={canaryFlags}
-              onChange={(e) => setCanaryFlags(e.target.value)}
-              placeholder="fefo_strict, jarvis_v2, escpos_bridge"
-            />
-            <Input
-              label="Whitelisted Terminal IDs (blank = allow all)"
-              value={whitelistedTerminals}
-              onChange={(e) => setWhitelistedTerminals(e.target.value)}
-              placeholder="TERM-XXXX, TERM-YYYY"
             />
           </div>
 
@@ -692,13 +650,10 @@ function SettingsView() {
   } = usePharmacy();
   const [syncing, setSyncing] = useState(false);
 
-  const [terminalId] = useState(() => getBrowserTerminalId());
-  const terminalAllowed = isTerminalWhitelisted(terminalId, settings.whitelistedTerminals);
-  const readBudget = getBlazeReadBudgetStatus(settings.dailyReadBudgetLimit ?? 45000);
-  const activeFlags = [...parseCanaryFeatureFlags(settings.canaryFlags)];
-
   async function onSaveSettings(next: PharmacySettings) {
-    if (!isAuthorized) return;
+    if (!isAuthorized) {
+      throw new Error("Only Manager accounts can save global pharmacy settings.");
+    }
     await savePharmacySettings(next);
   }
 
@@ -715,7 +670,7 @@ function SettingsView() {
     <>
       <PageHeader
         title="Global System & Security Settings"
-        subtitle="Configure Ravana Tech pharmacy branding, zero-trust security policies, Blaze read budget, terminal whitelisting & canary flags"
+        subtitle="Configure pharmacy branding, security policies & offline sync"
       />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
@@ -733,72 +688,6 @@ function SettingsView() {
         </div>
 
         <div className="space-y-6">
-          {/* Blaze Read-Budget & Hardware Terminal & Canary Cards */}
-          <Card className="h-fit space-y-3 p-5">
-            <div className="flex items-center gap-2 border-b border-[#11305c] pb-3">
-              <Gauge className="h-5 w-5 text-emerald-300" />
-              <div>
-                <h2 className="text-sm font-semibold text-sky-50">
-                  Blaze Free-Tier Read-Budget Monitor
-                </h2>
-                <p className="text-xs text-sky-300/70">Zero-cost Spark/Blaze Quota Guard</p>
-              </div>
-            </div>
-            <div className="space-y-1.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-sky-300/75">Today Firestore Reads</span>
-                <span className="font-mono font-semibold text-sky-50">
-                  {readBudget.todayReads.toLocaleString()} / {readBudget.dailyLimit.toLocaleString()}
-                </span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded bg-[#04142b]">
-                <div
-                  className={`h-full ${
-                    readBudget.circuitTripped ? "bg-rose-400" : "bg-emerald-400"
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(2, readBudget.usagePct))}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-sky-300/75">
-                {readBudget.usagePct}% of daily client budget used
-              </p>
-            </div>
-          </Card>
-
-          <Card className="h-fit space-y-3 p-5">
-            <div className="flex items-center justify-between border-b border-[#11305c] pb-3">
-              <div className="flex items-center gap-2">
-                <Cpu className="h-4 w-4 text-brand-300" />
-                <h2 className="text-sm font-semibold text-sky-50">
-                  Hardware Terminal Identity
-                </h2>
-              </div>
-              <StatusText tone={terminalAllowed ? "success" : "danger"}>
-                {terminalAllowed ? "Whitelisted" : "Blocked"}
-              </StatusText>
-            </div>
-            <p className="rounded border border-[#14396b] bg-[#04142b] px-3 py-2 font-mono text-xs text-brand-200">
-              {terminalId}
-            </p>
-            <div className="flex items-center gap-2 pt-1 text-xs font-medium text-sky-200">
-              <Flag className="h-3.5 w-3.5 text-brand-300" />
-              Active Canary Flags:
-            </div>
-            {activeFlags.length === 0 ? (
-              <p className="text-xs text-sky-300/70">None active (stable production profile)</p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {activeFlags.map((flag) => (
-                  <span
-                    key={flag}
-                    className="rounded border border-brand-400/40 bg-brand-600/20 px-2 py-0.5 font-mono text-[11px] text-brand-100"
-                  >
-                    {flag}
-                  </span>
-                ))}
-              </div>
-            )}
-          </Card>
 
           <Card className="h-fit space-y-4 p-5">
             <div className="flex items-center gap-2.5 border-b border-[#11305c] pb-3">

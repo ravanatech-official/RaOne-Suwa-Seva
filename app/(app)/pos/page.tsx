@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowLeftRight,
   Award,
   Barcode,
   Bot,
@@ -15,7 +14,6 @@ import {
   Download,
   FileScan,
   HeartHandshake,
-  KeyRound,
   Languages,
   MessageSquareShare,
   PauseCircle,
@@ -26,7 +24,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingCart,
-  Sparkles,
   Trash2,
   Users,
 } from "lucide-react";
@@ -54,14 +51,11 @@ import { auth } from "@/lib/firebase";
 import {
   buildComplexRegimenSchedule,
   evaluateDeepClinicalMatrix,
-  isExternalUseMedicine,
 } from "@/lib/jarvis-clinical-skills";
 import {
   buildVisualPictogramLabel,
   phoneticFuzzySkuSearch,
-  verifyFinalBagVsCart,
 } from "@/lib/jarvis-nlp-ext";
-import { computeMarginSafeMaxDiscount } from "@/lib/jarvis-ops-finance-skills";
 import { formatMoney, fromCents, tryToCents } from "@/lib/money";
 import {
   type AiLanguage,
@@ -80,7 +74,6 @@ import {
   computeCashRoundingVariance,
   computeTaxVatSummary,
   createPosIdempotencyKey,
-  findGenericSubstitutes,
   getBatchSpecificMrpCents,
   isDuplicateSaleIdempotencyKey,
   matchFamilyAllergies,
@@ -88,7 +81,6 @@ import {
   validateSplitTenders,
 } from "@/lib/pos-governance";
 import { generateThermalReceiptPdf } from "@/lib/receipt-pdf";
-import { computeBasketAffinityPairs } from "@/lib/supply-chain-intelligence";
 import {
   Button,
   Card,
@@ -134,7 +126,6 @@ export default function PosPage() {
     setJarvisOpen,
     completePosSale,
     upsertLoyaltyCustomer,
-    recordNoSaleDrawerOpen,
   } = usePharmacy();
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -172,16 +163,13 @@ export default function PosPage() {
   const [selectedAllergies, setSelectedAllergies] = useState<string[]>([]);
   const [customAllergy, setCustomAllergy] = useState("");
   const [clinicalOverrideConfirmed, setClinicalOverrideConfirmed] = useState(false);
+  const [showPatientProfile, setShowPatientProfile] = useState(false);
   const [patientAge, setPatientAge] = useState("");
   const [patientWeightKg, setPatientWeightKg] = useState("");
   const [patientEgfr, setPatientEgfr] = useState("");
   const [isPregnant, setIsPregnant] = useState(false);
   const [isLactating, setIsLactating] = useState(false);
   const [hepaticImpairment, setHepaticImpairment] = useState(false);
-  const [patientConditions, setPatientConditions] = useState<string[]>([]);
-  const [alcoholOrSmoking, setAlcoholOrSmoking] = useState(false);
-  const [bagScanInput, setBagScanInput] = useState("");
-  const [showRegimenSchedule, setShowRegimenSchedule] = useState(false);
 
   // NMRA Schedule II/III Controlled Compliance
   const [patientIdNo, setPatientIdNo] = useState("");
@@ -199,7 +187,6 @@ export default function PosPage() {
   const [insuranceClaim, setInsuranceClaim] = useState("");
 
   const [error, setError] = useState<string | null>(null);
-  const [drawerNotice, setDrawerNotice] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [receipt, setReceipt] = useState<SaleRecord | null>(null);
   const [receiptHmac, setReceiptHmac] = useState<string | null>(null);
@@ -331,21 +318,6 @@ export default function PosPage() {
     });
   }, [selected, patientWeightKg, patientAge]);
 
-  const genericSubstitutes = useMemo(
-    () => (selected ? findGenericSubstitutes(selected, sellableDrugs) : []),
-    [selected, sellableDrugs],
-  );
-
-  const basketAffinities = useMemo(
-    () =>
-      computeBasketAffinityPairs(
-        sales,
-        sellableDrugs,
-        cart.map((c) => c.drugId),
-      ),
-    [sales, sellableDrugs, cart],
-  );
-
   const deepClinicalAlerts = useMemo(
     () =>
       evaluateDeepClinicalMatrix(
@@ -353,11 +325,9 @@ export default function PosPage() {
         {
           ageYears: patientAge ? Number(patientAge) : undefined,
           egfr: patientEgfr ? Number(patientEgfr) : undefined,
-          conditions: patientConditions,
-          alcoholOrSmoking,
         },
       ),
-    [cartDrugWithStockItems, patientAge, patientEgfr, patientConditions, alcoholOrSmoking],
+    [cartDrugWithStockItems, patientAge, patientEgfr],
   );
 
   const hasHardClinicalLock =
@@ -440,28 +410,6 @@ export default function PosPage() {
       }),
     [cartDrugWithStockItems, stocks, discountCents, settings.minMarginFloorPct],
   );
-
-  const marginSafeCap = useMemo(() => {
-    const cogsCents = cartDrugWithStockItems.reduce((sum, item) => {
-      const lot = stocks.find((s) => s.drugId === item.drug.id && !s.quarantined && s.remaining > 0);
-      return sum + (lot?.buyingPrice ?? Math.round(item.unitPriceCents * 0.65)) * item.qty;
-    }, 0);
-    return computeMarginSafeMaxDiscount({
-      grossTotalCents: total,
-      cogsCents,
-      minMarginFloorPct: settings.minMarginFloorPct ?? 8,
-      maxSettingDiscountPct: settings.maxDiscountPct ?? 25,
-    });
-  }, [cartDrugWithStockItems, stocks, total, settings.minMarginFloorPct, settings.maxDiscountPct]);
-
-  const bagVerifyResult = useMemo(() => {
-    const tokens = bagScanInput
-      .split(/[\s,;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (tokens.length === 0) return null;
-    return verifyFinalBagVsCart(cart, tokens, drugsWithStock);
-  }, [bagScanInput, cart, drugsWithStock]);
 
   const taxSummary = useMemo(
     () =>
@@ -910,9 +858,6 @@ export default function PosPage() {
       setInsuranceProvider("");
       setInsurancePolicyNo("");
       setInsuranceClaim("");
-      setBagScanInput("");
-      setPatientConditions([]);
-      setAlcoholOrSmoking(false);
 
       // Logic 78: Non-blocking HMAC receipt signing
       void (async () => {
@@ -1026,39 +971,23 @@ export default function PosPage() {
             : "Offline POS Mode · Sales are queued encrypted locally and auto-synced when online"
         }
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={async () => {
-                await recordNoSaleDrawerOpen("Manual POS Counter Check");
-                setDrawerNotice("No-Sale Drawer Open logged in Shift & Audit Ledger.");
-                setTimeout(() => setDrawerNotice(null), 3500);
-              }}
-            >
-              <KeyRound className="h-4 w-4 text-amber-300" />
-              No-Sale Drawer
-            </Button>
-            {parkedCarts.map((p) => (
-              <Button
-                key={p.id}
-                type="button"
-                variant="secondary"
-                onClick={() => resumeParkedCart(p.id)}
-              >
-                <PlayCircle className="h-4 w-4 text-brand-400" />
-                Resume {p.label} ({p.lines.length})
-              </Button>
-            ))}
-          </div>
+          parkedCarts.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {parkedCarts.map((p) => (
+                <Button
+                  key={p.id}
+                  type="button"
+                  variant="secondary"
+                  onClick={() => resumeParkedCart(p.id)}
+                >
+                  <PlayCircle className="h-4 w-4 text-brand-400" />
+                  Resume {p.label} ({p.lines.length})
+                </Button>
+              ))}
+            </div>
+          ) : undefined
         }
       />
-
-      {drawerNotice && (
-        <div className="mb-4 rounded-lg border border-amber-400/35 bg-amber-500/15 px-4 py-2 text-xs text-amber-100">
-          {drawerNotice}
-        </div>
-      )}
 
       {safeDropAlert?.dropRecommended && (
         <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 text-xs text-amber-100">
@@ -1166,11 +1095,6 @@ export default function PosPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="truncate font-medium text-sky-50">{lasa.display}</p>
-                          {lasa.isLasa && (
-                            <span className="shrink-0 rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-amber-200">
-                              LASA
-                            </span>
-                          )}
                           {(d.isControlled ||
                             d.scheduleClass === "CONTROLLED_S2" ||
                             d.scheduleClass === "NARCOTIC_S3") && (
@@ -1178,19 +1102,9 @@ export default function PosPage() {
                               {d.scheduleClass === "NARCOTIC_S3" ? "S3" : "S2"}
                             </span>
                           )}
-                          {isExternalUseMedicine(d) && (
-                            <span className="shrink-0 rounded border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-rose-200">
-                              EXTERNAL USE
-                            </span>
-                          )}
                         </div>
                         <p className="truncate text-xs text-sky-300/70">
-                          {[
-                            d.genericName,
-                            d.form,
-                            d.barcode,
-                            mrpInfo.differsFromCatalog ? `Batch MRP (${mrpInfo.batchNo})` : null,
-                          ]
+                          {[d.genericName, d.form, d.barcode]
                             .filter(Boolean)
                             .join(" · ")}
                         </p>
@@ -1249,134 +1163,86 @@ export default function PosPage() {
                   </div>
                 )}
 
-                {genericSubstitutes.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="flex items-center gap-1 text-sky-300/80">
-                      <ArrowLeftRight className="h-3.5 w-3.5 text-brand-300" />
-                      1-Tap Generic Swap:
-                    </span>
-                    {genericSubstitutes.slice(0, 3).map((sub) => (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={() => setSelected(sub)}
-                        className="rounded border border-brand-400/40 bg-brand-600/15 px-2 py-0.5 text-[11px] font-medium text-brand-200 hover:bg-brand-600/30"
-                      >
-                        {sub.name} ({formatMoney(sub.price, settings.currency)})
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
           </Card>
 
-          {/* Patient Clinical Profile, Allergy & Extended Pharmacology Screening */}
+          {/* Allergy & Clinical Safety */}
           <Card className="p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HeartHandshake className="h-4 w-4 text-brand-300" />
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-sky-200">
-                  Clinical Pharmacology &amp; Allergy Screening
+                  Allergy &amp; Clinical Safety
                 </h2>
               </div>
-              <span className="text-[11px] text-sky-300/70">
-                Renal/eGFR, Pediatric, Pregnancy Cat D/X, DDI &amp; AMS Guard
-              </span>
+              <button
+                type="button"
+                onClick={() => setShowPatientProfile((v) => !v)}
+                className="text-[11px] font-medium text-brand-300 hover:underline"
+              >
+                {showPatientProfile ? "Hide Patient Details" : "Patient Details (Optional)"}
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-              <input
-                type="number"
-                min={0}
-                max={120}
-                value={patientAge}
-                onChange={(e) => setPatientAge(e.target.value)}
-                placeholder="Age (yrs)"
-                aria-label="Patient Age"
-                className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
-              />
-              <input
-                type="number"
-                min={1}
-                max={250}
-                value={patientWeightKg}
-                onChange={(e) => setPatientWeightKg(e.target.value)}
-                placeholder="Weight (kg)"
-                aria-label="Patient Weight kg"
-                className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
-              />
-              <input
-                type="number"
-                min={5}
-                max={160}
-                value={patientEgfr}
-                onChange={(e) => setPatientEgfr(e.target.value)}
-                placeholder="eGFR"
-                aria-label="Patient eGFR"
-                className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
-              />
-              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+            {showPatientProfile && (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
                 <input
-                  type="checkbox"
-                  checked={isPregnant}
-                  onChange={(e) => setIsPregnant(e.target.checked)}
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={patientAge}
+                  onChange={(e) => setPatientAge(e.target.value)}
+                  placeholder="Age (yrs)"
+                  aria-label="Patient Age"
+                  className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
                 />
-                Pregnant
-              </label>
-              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
                 <input
-                  type="checkbox"
-                  checked={isLactating}
-                  onChange={(e) => setIsLactating(e.target.checked)}
+                  type="number"
+                  min={1}
+                  max={250}
+                  value={patientWeightKg}
+                  onChange={(e) => setPatientWeightKg(e.target.value)}
+                  placeholder="Weight (kg)"
+                  aria-label="Patient Weight kg"
+                  className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
                 />
-                Lactating
-              </label>
-              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
                 <input
-                  type="checkbox"
-                  checked={hepaticImpairment}
-                  onChange={(e) => setHepaticImpairment(e.target.checked)}
+                  type="number"
+                  min={5}
+                  max={160}
+                  value={patientEgfr}
+                  onChange={(e) => setPatientEgfr(e.target.value)}
+                  placeholder="eGFR"
+                  aria-label="Patient eGFR"
+                  className="rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100 placeholder:text-sky-400/50 outline-none focus:border-brand-400"
                 />
-                Hepatic
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {(["asthma", "ulcer", "hypertension"] as const).map((cond) => {
-                const active = patientConditions.includes(cond);
-                return (
-                  <label
-                    key={cond}
-                    className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 cursor-pointer ${
-                      active
-                        ? "border-amber-400/60 bg-amber-500/20 text-amber-100"
-                        : "border-[#1a4885] bg-[#04142b] text-sky-200/80"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={active}
-                      onChange={(e) => {
-                        setClinicalOverrideConfirmed(false);
-                        setPatientConditions((prev) =>
-                          e.target.checked ? [...prev, cond] : prev.filter((c) => c !== cond),
-                        );
-                      }}
-                    />
-                    <span className="capitalize">{cond}</span>
-                  </label>
-                );
-              })}
-              <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1 text-sky-200/80">
-                <input
-                  type="checkbox"
-                  checked={alcoholOrSmoking}
-                  onChange={(e) => setAlcoholOrSmoking(e.target.checked)}
-                />
-                Alcohol / Smoker
-              </label>
-            </div>
+                <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+                  <input
+                    type="checkbox"
+                    checked={isPregnant}
+                    onChange={(e) => setIsPregnant(e.target.checked)}
+                  />
+                  Pregnant
+                </label>
+                <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+                  <input
+                    type="checkbox"
+                    checked={isLactating}
+                    onChange={(e) => setIsLactating(e.target.checked)}
+                  />
+                  Lactating
+                </label>
+                <label className="flex items-center gap-1.5 rounded-md border border-[#1a4885] bg-[#04142b] px-2.5 py-1.5 text-xs text-sky-100">
+                  <input
+                    type="checkbox"
+                    checked={hepaticImpairment}
+                    onChange={(e) => setHepaticImpairment(e.target.checked)}
+                  />
+                  Hepatic
+                </label>
+              </div>
+            )}
 
             {familyMatch && familyMatch.allergies.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand-400/35 bg-brand-600/15 px-3 py-2 text-xs text-sky-100">
@@ -1483,11 +1349,11 @@ export default function PosPage() {
                     <div className="flex items-center justify-between gap-2 font-semibold">
                       <span className="flex items-center gap-2">
                         <AlertTriangle className="h-4 w-4 shrink-0" />
-                        [L{String(alert.logicId).padStart(2, "0")} · {alert.severity}] {alert.title}
+                        {alert.severity}: {alert.title}
                       </span>
                       {alert.hardLock && (
-                        <span className="rounded border border-rose-300/50 bg-rose-600/30 px-1.5 py-0.5 font-mono text-[10px] uppercase">
-                          HARD LOCK
+                        <span className="text-[10px] font-semibold uppercase text-rose-200">
+                          Restricted
                         </span>
                       )}
                     </div>
@@ -1509,11 +1375,11 @@ export default function PosPage() {
                     <div className="flex items-center justify-between gap-2 font-semibold">
                       <span className="flex items-center gap-2">
                         <AlertTriangle className="h-4 w-4 shrink-0" />
-                        [Skill {alert.skillId} · {alert.severity}] {alert.title}
+                        {alert.severity}: {alert.title}
                       </span>
                       {alert.hardLock && (
-                        <span className="rounded border border-rose-300/50 bg-rose-600/30 px-1.5 py-0.5 font-mono text-[10px] uppercase">
-                          HARD LOCK
+                        <span className="text-[10px] font-semibold uppercase text-rose-200">
+                          Restricted
                         </span>
                       )}
                     </div>
@@ -1606,25 +1472,6 @@ export default function PosPage() {
                   ))}
                 </tbody>
               </table>
-            )}
-
-            {basketAffinities.length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#14396b] pt-3 text-xs">
-                <span className="flex items-center gap-1 text-sky-300/80">
-                  <Sparkles className="h-3.5 w-3.5 text-brand-300" />
-                  Co-Dispensed Often:
-                </span>
-                {basketAffinities.map((pair) => (
-                  <button
-                    key={pair.id}
-                    type="button"
-                    onClick={() => addUnitDirect(pair, 1)}
-                    className="rounded border border-[#1a4885] bg-[#04142b] px-2 py-0.5 text-[11px] text-sky-100 hover:border-brand-400"
-                  >
-                    + {pair.name}
-                  </button>
-                ))}
-              </div>
             )}
           </Card>
         </div>
@@ -1876,36 +1723,6 @@ export default function PosPage() {
                 onChange={(e) => setDiscount(e.target.value)}
               />
             </div>
-
-            {cart.length > 0 && (
-              <div className="space-y-2 rounded-lg border border-[#14396b] bg-[#04142b] p-2.5 text-[11px]">
-                <p className="text-sky-300/80">
-                  <strong>Margin-Safe Cap (Skill 102):</strong> Max discount{" "}
-                  <span className="font-mono text-emerald-300">
-                    {formatMoney(marginSafeCap.maxSafeDiscountCents, settings.currency)} (
-                    {marginSafeCap.maxSafeDiscountPct}%)
-                  </span>
-                </p>
-                <input
-                  value={bagScanInput}
-                  onChange={(e) => setBagScanInput(e.target.value)}
-                  placeholder="Final Bag Check (Skill 100): scan barcodes..."
-                  className="w-full rounded border border-[#1a4885] bg-[#061836] px-2 py-1 text-[11px] text-sky-100 placeholder:text-sky-400/45 outline-none focus:border-brand-400"
-                />
-                {bagVerifyResult && (
-                  <p
-                    className={
-                      bagVerifyResult.matchedAll ? "text-emerald-300" : "text-amber-200"
-                    }
-                  >
-                    Verified {bagVerifyResult.verifiedCount}/{cart.length} item(s)
-                    {bagVerifyResult.missingNames.length > 0
-                      ? ` · Missing: ${bagVerifyResult.missingNames.join(", ")}`
-                      : ""}
-                  </p>
-                )}
-              </div>
-            )}
 
             <div className="flex items-center justify-between border-t border-[#14396b] pt-3">
               <span className="text-sm text-sky-200/80">
@@ -2267,30 +2084,18 @@ export default function PosPage() {
                           </>
                         )}
                       </button>
-                      {dispensedDrugs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowRegimenSchedule((s) => !s)}
-                          className="text-[11px] font-medium text-emerald-300 hover:underline"
-                        >
-                          {showRegimenSchedule ? "Hide 2h Regimen Schedule" : "Show 2h Regimen Schedule"}
-                        </button>
-                      )}
                     </div>
-                    {showRegimenSchedule && dispensedDrugs.length > 0 && (
-                      <div className="mt-2 space-y-1.5 border-t border-[#14396b] pt-2 text-[11px]">
+                    {dispensedDrugs.length > 1 && (
+                      <div className="mt-2 space-y-1 border-t border-[#14396b] pt-2 text-[11px]">
+                        <p className="font-semibold text-sky-200">Daily Timing Schedule</p>
                         {buildComplexRegimenSchedule(dispensedDrugs, counselingLang).map((slot) => (
-                          <div key={slot.timeLabel} className="rounded bg-[#061836] p-1.5">
+                          <p key={slot.timeLabel} className="text-sky-200/85">
                             <span className="font-mono font-semibold text-brand-200">
                               {slot.timeLabel}
                             </span>{" "}
-                            <span className="text-sky-300/75">({slot.mealRelation})</span>
-                            {slot.medicines.map((m, idx) => (
-                              <p key={`${m.drugName}-${idx}`} className="text-sky-100">
-                                • {m.drugName}: {m.instruction}
-                              </p>
-                            ))}
-                          </div>
+                            ({slot.mealRelation}):{" "}
+                            {slot.medicines.map((m) => m.drugName).join(", ")}
+                          </p>
                         ))}
                       </div>
                     )}
