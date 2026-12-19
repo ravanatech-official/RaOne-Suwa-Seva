@@ -1,4 +1,21 @@
-import net from "node:net";
+/**
+ * SSRF allowlist guard for webhook URLs. Browser-safe (no Node builtins) so
+ * it can run client-side before a direct webhook fetch; it is a sanity /
+ * allowlist check, not a server-side SSRF boundary.
+ */
+
+function isIpv4Literal(host: string): boolean {
+  const parts = host.split(".");
+  return (
+    parts.length === 4 &&
+    parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+  );
+}
+
+function isIpv6Literal(host: string): boolean {
+  // URL hostname strips brackets; an IPv6 literal always contains ":".
+  return host.includes(":") && /^[0-9a-f:.]+$/i.test(host);
+}
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -64,11 +81,10 @@ export function assertSafeWebhookUrl(rawUrl: string): URL {
     throw new Error("Blocked internal or metadata webhook host.");
   }
 
-  const ipVersion = net.isIP(host);
-  if (ipVersion === 4 && isPrivateOrReservedIpv4(host)) {
+  if (isIpv4Literal(host) && isPrivateOrReservedIpv4(host)) {
     throw new Error("Private or loopback IPv4 webhook targets are blocked.");
   }
-  if (ipVersion === 6 && isPrivateOrReservedIpv6(host)) {
+  if (isIpv6Literal(host) && isPrivateOrReservedIpv6(host)) {
     throw new Error("Private or loopback IPv6 webhook targets are blocked.");
   }
 

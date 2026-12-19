@@ -11,7 +11,10 @@ import {
   Upload,
 } from "lucide-react";
 import { sanitizeCatalogForAi } from "@/lib/ai-sanitizer";
-import { auth } from "@/lib/firebase";
+import {
+  isGeminiConfigured,
+  scanPrescriptionWithGemini,
+} from "@/lib/gemini-client";
 import { scoreHandwritingConfidence } from "@/lib/jarvis-nlp-ext";
 import type { DrugWithLiveStock } from "@/lib/pharmacy-types";
 import { usePharmacy, type JarvisCartQueueItem } from "./firebase-provider";
@@ -115,6 +118,15 @@ export function PrescriptionScannerModal({
       return;
     }
 
+    // No local OCR equivalent exists: without the owner's BYOK key the
+    // honest default is manual entry / POS barcode scanning, not a fake scan.
+    if (!isGeminiConfigured()) {
+      setError(
+        "Cloud prescription OCR is not configured. Add the pharmacy owner's Gemini API key in Settings to enable it, or use \u201cAdd manual line\u201d below / scan barcodes at POS. The uploaded image was not sent anywhere.",
+      );
+      return;
+    }
+
     setLoading(true);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -124,37 +136,21 @@ export function PrescriptionScannerModal({
         reader.readAsDataURL(file);
       });
 
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) throw new Error("Sign in again to run Prescription AI.");
-
-      const res = await fetch("/api/ai/prescription", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          imageBase64: dataUrl,
-          mimeType: file.type || "image/jpeg",
-          catalog: sanitizeCatalogForAi(drugsWithStock),
-        }),
+      const result = await scanPrescriptionWithGemini({
+        imageBase64: dataUrl,
+        mimeType: file.type || "image/jpeg",
+        catalog: sanitizeCatalogForAi(drugsWithStock),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        pharmacistNote?: string;
-        items?: {
-          rawText: string;
-          matchedDrugId: string;
-          matchedDrugName: string;
-          quantity: number;
-          dosageDirections: string;
-          confidence: "HIGH" | "REVIEW";
-        }[];
-      };
-      if (!res.ok) throw new Error(data.error || "Prescription scan failed.");
+      if (!result.ok) {
+        throw new Error(
+          result.unavailable
+            ? "Cloud prescription OCR is not configured. Use manual entry or POS barcode scanning."
+            : result.reason,
+        );
+      }
 
       setLines(
-        (data.items ?? []).map((item, idx) => ({
+        result.data.items.map((item, idx) => ({
           id: `rx_${idx}_${Date.now().toString(36)}`,
           include: Boolean(item.matchedDrugId),
           rawText: item.rawText,
@@ -165,12 +161,29 @@ export function PrescriptionScannerModal({
           confidence: item.confidence,
         })),
       );
-      setPharmacistNote(data.pharmacistNote ?? null);
+      setPharmacistNote(result.data.pharmacistNote);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to scan prescription.");
     } finally {
       setLoading(false);
     }
+  }
+
+  function addManualLine() {
+    setError(null);
+    setLines((prev) => [
+      ...prev,
+      {
+        id: `rx_manual_${Date.now().toString(36)}_${prev.length}`,
+        include: false,
+        rawText: "Manual entry \u2014 select the medicine from the catalog",
+        matchedDrugId: "",
+        matchedDrugName: "",
+        quantity: 1,
+        dosageDirections: "",
+        confidence: "REVIEW",
+      },
+    ]);
   }
 
   function updateLineSku(id: string, drugId: string) {
@@ -226,8 +239,10 @@ export function PrescriptionScannerModal({
         <div className="flex items-start gap-2.5 rounded-lg border border-brand-400/35 bg-brand-600/15 p-3 text-xs text-sky-100">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-300" />
           <p>
-            Extracts only medicine names, strengths, and dosage instructions. Patient identifiers
-            are never stored in AI prompts, and the pharmacist verifies every item before POS checkout.
+            Manual entry and POS barcode scanning always work. Optional cloud OCR (owner&apos;s own
+            Gemini API key, configured in Settings) extracts only medicine names, strengths, and
+            dosage instructions; the image goes directly from this browser to Google under the
+            owner&apos;s key and terms, and the pharmacist verifies every item before POS checkout.
           </p>
         </div>
 
@@ -280,6 +295,19 @@ export function PrescriptionScannerModal({
               <Sparkles className="h-4 w-4" />
               Load Sample Rx (Demo)
             </Button>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={addManualLine}
+            disabled={loading}
+          >
+            Add manual line
+          </Button>
+          {!isDemo && !isGeminiConfigured() && (
+            <span className="text-[11px] text-amber-200/90">
+              Cloud OCR off (no owner Gemini key) — manual entry / barcode is the default.
+            </span>
           )}
           {previewName && (
             <span className="flex items-center gap-1.5 text-xs text-sky-300/80">

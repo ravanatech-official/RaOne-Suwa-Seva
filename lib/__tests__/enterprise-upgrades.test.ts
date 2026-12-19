@@ -129,13 +129,13 @@ describe("Tamper-Evident SHA-256 Audit Chain", () => {
 });
 
 describe("RFC-6238 TOTP & SSRF Webhook Guard", () => {
-  it("generates and verifies 6-digit TOTP codes accurately", () => {
+  it("generates and verifies 6-digit TOTP codes accurately", async () => {
     const secret = generateTotpSecret();
     const now = 1_780_000_000_000;
-    const code = generateTotpCode(secret, now);
+    const code = await generateTotpCode(secret, now);
     expect(code).toMatch(/^\d{6}$/);
-    expect(verifyTotpCode(secret, code, now)).toBe(true);
-    expect(verifyTotpCode(secret, "000000", now + 120_000)).toBe(false);
+    expect(await verifyTotpCode(secret, code, now)).toBe(true);
+    expect(await verifyTotpCode(secret, "000000", now + 120_000)).toBe(false);
   });
 
   it("blocks internal IPs, metadata endpoints, HTTP, and credentialed URLs", () => {

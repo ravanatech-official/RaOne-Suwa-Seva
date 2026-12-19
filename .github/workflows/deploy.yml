@@ -1,90 +1,124 @@
-name: Deploy RaOne Suwa Seva (Cloud Run + Firebase)
+# Zero-cost pattern (mirrors RavanaTek): static Next.js export -> Firebase Hosting
+# + Firestore rules/indexes ONLY. No Cloud Run, no SA JSON secret, no billing.
+# Prerequisites (see ASSESSMENT.md):
+#   1. next.config.ts: output "export" 
+#   2. app/api/** route handlers removed/replaced client-side (static export
+#      fails while POST route handlers exist)
+#   3. WIF provider + keyless SA below created by console track
+name: Deploy RaOne Suwa Seva (Zero-Cost WIF Hosting + Firestore)
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: deploy-${{ github.ref }}
-  cancel-in-progress: true
+  group: deploy-suwaseva-${{ github.ref }}
+  # Never cancel an in-flight production deploy; PR verify runs may cancel.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GCP_PROJECT_ID: ravanatek
-  GCP_REGION: asia-southeast1
-  CLOUD_RUN_SERVICE: raone-suwa-seva
-  FIREBASE_DATABASE_ID: suwaseva-db
   HOSTING_SITE: raone-suwa-seva
+  FIRESTORE_DATABASE_ID: suwaseva-db
+  # Build-time public config only. Firebase web config falls back to the
+  # committed firebase-applet-config.json; no secret belongs here.
+  NEXT_PUBLIC_CURRENCY: USD
+  NEXT_PUBLIC_FIREBASE_PROJECT_ID: ravanatek
+  NEXT_PUBLIC_FIREBASE_DATABASE_ID: suwaseva-db
 
 jobs:
   verify:
+    name: Deploy verify (lint, typecheck, test, static build)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: "22"
+          cache: npm
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts
+
       - name: Lint code & Firestore rules
         run: npm run lint && npx eslint firestore.rules
+
       - name: Type-check
         run: npm run typecheck
+
       - name: Unit & Security Invariant Tests
         run: npm test
-      - name: Build Next.js standalone
+
+      - name: Build Next.js static export
         run: npm run build
 
+      - name: Assert static export output (out/)
+        run: |
+          test -f out/index.html
+          test -f out/dashboard/index.html
+          test -f out/login/index.html
+          test -f out/sw.js
+          test -f out/manifest.webmanifest
+          # Static export must not ship server API routes.
+          test ! -d out/api
+
+      - name: Upload static export artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suwaseva-static-out
+          path: out
+          include-hidden-files: true
+          retention-days: 3
+
   deploy:
+    name: Deploy (WIF hosting + Firestore rules/indexes)
     needs: verify
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    # Deploy-skip on PRs: PRs only verify. WIF condition is also main-only.
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Check GCP_SA_KEY secret
-        env:
-          HAS_GCP_SA_KEY: ${{ secrets.GCP_SA_KEY != '' }}
-        run: |
-          if [ "$HAS_GCP_SA_KEY" != "true" ]; then
-            echo "::error::GitHub repository secret GCP_SA_KEY is missing. Add the JSON key for raone-github-deployer@ravanatek.iam.gserviceaccount.com in Repo Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-
-      - id: auth
-        uses: google-github-actions/auth@v2
+      - name: Download static export artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          name: suwaseva-static-out
+          path: out
 
-      - uses: google-github-actions/setup-gcloud@v2
+      - name: Authenticate to Google Cloud (WIF keyless)
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
-          project_id: ${{ env.GCP_PROJECT_ID }}
+          workload_identity_provider: projects/939944415589/locations/global/workloadIdentityPools/github/providers/suwaseva-repo
+          service_account: suwaseva-ci-deployer@ravanatek.iam.gserviceaccount.com
 
-      - name: Deploy Cloud Run (Zero-Cost scale-to-zero)
-        run: |
-          gcloud run deploy "${{ env.CLOUD_RUN_SERVICE }}" \
-            --source=. \
-            --region="${{ env.GCP_REGION }}" \
-            --platform=managed \
-            --allow-unauthenticated \
-            --min-instances=0 \
-            --max-instances=2 \
-            --memory=512Mi \
-            --cpu=1 \
-            --cpu-throttling \
-            --concurrency=80 \
-            --timeout=60 \
-            --set-env-vars="NODE_ENV=production,NEXT_PUBLIC_CURRENCY=USD,NEXT_PUBLIC_FIREBASE_PROJECT_ID=${{ env.GCP_PROJECT_ID }},NEXT_PUBLIC_FIREBASE_DATABASE_ID=${{ env.FIREBASE_DATABASE_ID }}" \
-            --project="${{ env.GCP_PROJECT_ID }}"
-
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: "22"
 
-      - name: Deploy Firestore Rules, Indexes & Firebase Hosting
-        env:
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
-        run: |
-          npx --yes firebase-tools@latest deploy \
-            --only firestore,hosting \
-            --project="${{ env.GCP_PROJECT_ID }}"
+      - name: Install Firebase CLI (pinned)
+        run: npm install -g firebase-tools@16.0.1
+
+      # Hosting site raone-suwa-seva ONLY (never sibling sites in this project),
+      # then Firestore rules+indexes for suwaseva-db ONLY, per firebase.json.
+      # No Cloud Run step, no --allow-unauthenticated, no SA JSON secret.
+      - name: Deploy Firebase Hosting (raone-suwa-seva site only)
+        run: firebase deploy --only "hosting:${{ env.HOSTING_SITE }}" --project "${{ env.GCP_PROJECT_ID }}" --non-interactive
+
+      - name: Deploy Firestore rules & indexes (suwaseva-db only)
+        run: firebase deploy --only firestore --project "${{ env.GCP_PROJECT_ID }}" --non-interactive

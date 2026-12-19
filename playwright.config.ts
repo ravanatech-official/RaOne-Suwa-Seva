@@ -9,7 +9,9 @@ const fallbackExecutable =
     ? PREINSTALLED_CHROMIUM
     : undefined;
 
-// Real browser E2E tests run against the production Next.js build served by `next start`.
+// E2E tests run against the static export (out/) served by a plain static
+// file server — zero-cost Firebase Hosting serves the same files. Build first
+// (`npm run build`) so out/ exists.
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
@@ -26,12 +28,9 @@ export default defineConfig({
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
-    command: `npx next start -p ${PORT}`,
-    url: `http://localhost:${PORT}/login`,
+    command: `python3 -m http.server ${PORT} --directory out`,
+    url: `http://localhost:${PORT}/login/`,
     reuseExistingServer: false,
     timeout: 120_000,
-    env: {
-      NODE_ENV: "production",
-    },
   },
 });

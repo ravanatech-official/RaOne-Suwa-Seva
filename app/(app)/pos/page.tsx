@@ -47,7 +47,7 @@ import {
   evaluateClinicalSafety,
   type ParsedBarcode,
 } from "@/lib/clinical-safety";
-import { auth } from "@/lib/firebase";
+import { findSaleBySerial } from "@/lib/firestore-service";
 import {
   buildComplexRegimenSchedule,
   evaluateDeepClinicalMatrix,
@@ -189,8 +189,10 @@ export default function PosPage() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [receipt, setReceipt] = useState<SaleRecord | null>(null);
-  const [receiptHmac, setReceiptHmac] = useState<string | null>(null);
+  const [verifySerial, setVerifySerial] = useState("");
   const [receiptVerified, setReceiptVerified] = useState<boolean | null>(null);
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const [printStatus, setPrintStatus] = useState<string | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const idempotencyKeyRef = useRef<string>(createPosIdempotencyKey());
@@ -834,8 +836,9 @@ export default function PosPage() {
       });
 
       setReceipt(completed);
-      setReceiptHmac(completed.hmacSignature ?? null);
+      setVerifySerial(completed.serial);
       setReceiptVerified(null);
+      setVerifyMsg(null);
       setPrintStatus(null);
       setCopiedReceipt(false);
       idempotencyKeyRef.current = createPosIdempotencyKey();
@@ -859,31 +862,6 @@ export default function PosPage() {
       setInsurancePolicyNo("");
       setInsuranceClaim("");
 
-      // Logic 78: Non-blocking HMAC receipt signing
-      void (async () => {
-        try {
-          const idToken = !isDemo ? await auth.currentUser?.getIdToken() : null;
-          const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (idToken) headers.Authorization = `Bearer ${idToken}`;
-          else headers["x-raone-demo"] = "1";
-          const signRes = await fetch("/api/receipt/verify", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              action: "sign",
-              serial: completed.serial,
-              totalCents: completed.total,
-              issuedAt: completed.createdAt.toISOString(),
-            }),
-          });
-          if (signRes.ok) {
-            const data = (await signRes.json()) as { signature?: string };
-            if (data.signature) setReceiptHmac(data.signature);
-          }
-        } catch {
-          // Ignore if offline
-        }
-      })();
     } catch (e) {
       if (e instanceof Error && e.message === "INSUFFICIENT_STOCK") {
         setError("Not enough sellable stock in active FEFO batches. Refresh and verify.");
@@ -1964,44 +1942,79 @@ export default function PosPage() {
                 </a>
               </div>
 
-              {receiptHmac && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#14396b] bg-[#04142b] px-3 py-2 text-[11px]">
-                  <span className="truncate font-mono text-sky-300/80">
-                    HMAC: {receiptHmac}
-                  </span>
+              {/* Receipt authenticity: Firestore serial lookup (zero-cost
+                  replacement for server HMAC sign/verify). Online check
+                  against the sales record; no offline paper-only proof. */}
+              <div className="space-y-2 rounded-lg border border-[#14396b] bg-[#04142b] px-3 py-2 text-[11px]">
+                <div className="flex items-center gap-2">
+                  <input
+                    aria-label="Receipt serial to verify"
+                    value={verifySerial}
+                    onChange={(e) => {
+                      setVerifySerial(e.target.value);
+                      setReceiptVerified(null);
+                      setVerifyMsg(null);
+                    }}
+                    placeholder="Receipt serial e.g. RSS-..."
+                    className="min-w-0 flex-1 rounded border border-[#1a4885] bg-[#051836] px-2 py-1 font-mono text-[11px] text-sky-100 outline-none focus:border-brand-400"
+                  />
                   <Button
                     type="button"
                     variant="secondary"
                     className="shrink-0 px-2 py-1 text-[11px]"
+                    disabled={verifying || !verifySerial.trim()}
                     onClick={async () => {
-                      const idToken = !isDemo ? await auth.currentUser?.getIdToken() : null;
-                      const headers: Record<string, string> = { "Content-Type": "application/json" };
-                      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-                      else headers["x-raone-demo"] = "1";
-                      const vRes = await fetch("/api/receipt/verify", {
-                        method: "POST",
-                        headers,
-                        body: JSON.stringify({
-                          action: "verify",
-                          serial: receipt.serial,
-                          totalCents: receipt.total,
-                          issuedAt: receipt.createdAt.toISOString(),
-                          signature: receiptHmac,
-                        }),
-                      });
-                      const vData = (await vRes.json().catch(() => ({}))) as { authentic?: boolean };
-                      setReceiptVerified(Boolean(vData.authentic));
+                      const serial = verifySerial.trim();
+                      setVerifying(true);
+                      setVerifyMsg(null);
+                      try {
+                        // Demo/offline: check the locally known sales list.
+                        // Online: query Firestore `sales` by serial.
+                        const local = sales.find((x) => x.serial === serial);
+                        const found =
+                          local ??
+                          (isDemo || !isOnline
+                            ? null
+                            : await findSaleBySerial(serial));
+                        if (!found) {
+                          setReceiptVerified(false);
+                          setVerifyMsg(
+                            isOnline && !isDemo
+                              ? `No sale with serial ${serial} exists in Firestore \u2014 treat this receipt as not authentic.`
+                              : `Serial ${serial} not found in locally synced sales (offline/demo check only).`,
+                          );
+                          return;
+                        }
+                        const matchesReceipt =
+                          serial === receipt.serial && found.total === receipt.total;
+                        setReceiptVerified(matchesReceipt);
+                        setVerifyMsg(
+                          matchesReceipt
+                            ? `Authentic: serial ${found.serial} exists in sales with total ${formatMoney(found.total, settings.currency)}.`
+                            : `Serial ${found.serial} exists in sales (total ${formatMoney(found.total, settings.currency)}) but does not match this receipt's serial/total.`,
+                        );
+                      } catch {
+                        setReceiptVerified(null);
+                        setVerifyMsg(
+                          "Could not check Firestore right now \u2014 verify again when online.",
+                        );
+                      } finally {
+                        setVerifying(false);
+                      }
                     }}
                   >
                     <ShieldCheck className="h-3 w-3 text-emerald-300" />
-                    {receiptVerified === null
-                      ? "Verify Signature"
-                      : receiptVerified
-                        ? "Authentic"
-                        : "Mismatch"}
+                    {verifying
+                      ? "Checking..."
+                      : receiptVerified === null
+                        ? "Verify Serial in Firestore"
+                        : receiptVerified
+                          ? "Authentic"
+                          : "Mismatch / Not Found"}
                   </Button>
                 </div>
-              )}
+                {verifyMsg && <p className="text-sky-300/85">{verifyMsg}</p>}
+              </div>
 
               {/* Trilingual Patient Counseling Card */}
               {(() => {
