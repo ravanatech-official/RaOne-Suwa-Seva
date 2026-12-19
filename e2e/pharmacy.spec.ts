@@ -1,46 +1,24 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("RaOne Suwa Seva Enterprise E2E Suite", () => {
-  test("redirects protected routes when unauthenticated and enforces strict 401 on secured API routes", async ({
+  test("redirects protected routes when unauthenticated and makes no /api calls (static export)", async ({
     page,
-    request,
   }) => {
-    await page.goto("/pos");
+    const apiRequests: string[] = [];
+    page.on("request", (req) => {
+      const { pathname } = new URL(req.url());
+      if (pathname.startsWith("/api/")) apiRequests.push(pathname);
+    });
+
+    await page.goto("/pos/");
     await expect(page).toHaveURL(/\/login/);
     await expect(
       page.getByRole("button", { name: /Launch Demo Sandbox/i }),
     ).toBeVisible();
 
-    const posVerify = await request.post("/api/pos/verify", {
-      data: { totalCents: 1000, discountCents: 0, maxDiscountPct: 20 },
-    });
-    expect(posVerify.status()).toBe(401);
-
-    const totpPost = await request.post("/api/security/totp", {
-      data: { action: "enroll" },
-    });
-    expect(totpPost.status()).toBe(401);
-
-    const webhookPost = await request.post("/api/alerts/webhook", {
-      data: { url: "https://hooks.slack.com/services/a/b/c", event: "TEST" },
-    });
-    expect(webhookPost.status()).toBe(401);
-
-    const receiptPost = await request.post("/api/receipt", {
-      data: { serial: "INV-1" },
-    });
-    expect(receiptPost.status()).toBe(401);
-
-    for (const aiEndpoint of [
-      "/api/ai/agent",
-      "/api/ai/jarvis",
-      "/api/ai/prescription",
-      "/api/ai/voice",
-      "/api/ai/cron/morning-watch",
-    ]) {
-      const aiRes = await request.post(aiEndpoint, { data: {} });
-      expect(aiRes.status()).toBe(401);
-    }
+    // Zero-cost static hosting has no server API routes; the app must not
+    // call any /api/* endpoint (Firestore/Auth are reached directly).
+    expect(apiRequests).toEqual([]);
   });
 
   test("serves valid PWA manifest, service worker, and icon assets", async ({

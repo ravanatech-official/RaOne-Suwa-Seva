@@ -29,7 +29,7 @@ import {
   GENESIS_AUDIT_HASH,
 } from "./crypto-audit";
 import { allocateFEFO } from "./fefo";
-import { auth, db, handleFirestoreError, OperationType } from "./firebase";
+import { db, handleFirestoreError, OperationType } from "./firebase";
 import { fromCents } from "./money";
 import {
   AiProposalRecord,
@@ -57,6 +57,7 @@ import {
 } from "./pharmacy-types";
 import { anonymizePatientPiiSummary } from "./security-forensics";
 import type { GeneratedProposalDraft } from "./agent-engine";
+import { sendWebhookAlert } from "./webhook-client";
 
 export const DEFAULT_MAIN_BRANCH_ID = "branch_main";
 
@@ -286,28 +287,18 @@ export async function appendAuditEvent(
     cachedHeadHash = entryHash;
 
     const hookTarget = (meta?.webhookUrl ?? configuredWebhookUrl).trim();
-    if (hookTarget && CRITICAL_WEBHOOK_ACTIONS.has(cleanAction) && auth.currentUser) {
-      auth.currentUser
-        .getIdToken()
-        .then((idToken) =>
-          fetch("/api/alerts/webhook", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              webhookUrl: hookTarget,
-              action: cleanAction,
-              actorName: cleanName,
-              description: cleanDesc,
-              target: target || undefined,
-            }),
-          }),
-        )
-        .catch(() => {
-          // Non-blocking SIEM webhook dispatch
-        });
+    if (hookTarget && CRITICAL_WEBHOOK_ACTIONS.has(cleanAction)) {
+      // Direct browser dispatch, fire-and-forget and possibly unconfirmed
+      // (CORS). This auditEvents record above is the system of record.
+      void sendWebhookAlert({
+        webhookUrl: hookTarget,
+        action: cleanAction,
+        actorName: cleanName,
+        description: cleanDesc,
+        target: target || undefined,
+      }).catch(() => {
+        // Non-blocking webhook dispatch
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1086,6 +1077,41 @@ export async function fetchSaleItems(saleId: string): Promise<SaleItemRecord[]> 
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+/**
+ * Receipt authenticity check (zero-cost replacement for server HMAC
+ * sign/verify): does this serial exist in Firestore `sales`, and with what
+ * total? Checked online this is stronger than a printed signature; offline
+ * paper-only verification is not possible. Single-field equality query, no
+ * composite index needed.
+ */
+export async function findSaleBySerial(serial: string): Promise<{
+  id: string;
+  serial: string;
+  total: number;
+  discount: number;
+  paid: number;
+  paymentMethod: string;
+  voided: boolean;
+} | null> {
+  const clean = serial.trim().slice(0, FIELD_LIMITS.serialMax);
+  if (!clean) return null;
+  const snap = await getDocs(
+    query(collection(db, "sales"), where("serial", "==", clean), limit(1)),
+  );
+  const found = snap.docs[0];
+  if (!found) return null;
+  const data = found.data();
+  return {
+    id: found.id,
+    serial: String(data.serial ?? clean),
+    total: Number(data.total ?? 0),
+    discount: Number(data.discount ?? 0),
+    paid: Number(data.paid ?? 0),
+    paymentMethod: String(data.paymentMethod ?? ""),
+    voided: Boolean(data.voided),
+  };
 }
 
 // --- Sales Returns & Credit Notes ---

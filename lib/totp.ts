@@ -1,8 +1,17 @@
-import crypto from "node:crypto";
+/**
+ * RFC-6238 TOTP, client-side via WebCrypto (zero-cost static hosting: there is
+ * no server to hold a secret or vouch for enrollment). Secret generation uses
+ * crypto.getRandomValues; code generation/verification use crypto.subtle
+ * HMAC-SHA1, so generateTotpCode/verifyTotpCode are async.
+ *
+ * Honesty note: enrollment only — the secret is shown once and never stored,
+ * and login does not check TOTP (same as the previous server route). Real
+ * login MFA would need Firebase Identity Platform (paid), not Spark.
+ */
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-export function base32Encode(buf: Buffer): string {
+export function base32Encode(buf: Uint8Array): string {
   let bits = 0;
   let value = 0;
   let output = "";
@@ -20,7 +29,7 @@ export function base32Encode(buf: Buffer): string {
   return output;
 }
 
-export function base32Decode(input: string): Buffer {
+export function base32Decode(input: string): Uint8Array {
   const clean = input.toUpperCase().replace(/[^A-Z2-7]/g, "");
   let bits = 0;
   let value = 0;
@@ -35,11 +44,13 @@ export function base32Decode(input: string): Buffer {
       bits -= 8;
     }
   }
-  return Buffer.from(out);
+  return new Uint8Array(out);
 }
 
 export function generateTotpSecret(bytes = 20): string {
-  return base32Encode(crypto.randomBytes(bytes));
+  const buf = new Uint8Array(bytes);
+  globalThis.crypto.getRandomValues(buf);
+  return base32Encode(buf);
 }
 
 export function buildOtpAuthUri(params: {
@@ -59,18 +70,26 @@ export function buildOtpAuthUri(params: {
   return `otpauth://totp/${label}?${q.toString()}`;
 }
 
-export function generateTotpCode(
+export async function generateTotpCode(
   secretBase32: string,
   timestampMs = Date.now(),
   stepSeconds = 30,
   digits = 6,
-): string {
-  const key = base32Decode(secretBase32);
+): Promise<string> {
+  const keyBytes = base32Decode(secretBase32);
   const counter = Math.floor(timestampMs / 1000 / stepSeconds);
-  const counterBuf = Buffer.alloc(8);
-  counterBuf.writeBigUInt64BE(BigInt(counter), 0);
+  const counterBuf = new ArrayBuffer(8);
+  new DataView(counterBuf).setBigUint64(0, BigInt(counter), false);
 
-  const hmac = crypto.createHmac("sha1", key).update(counterBuf).digest();
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    keyBytes as BufferSource,
+    { name: "HMAC", hash: "SHA-1" },
+    false,
+    ["sign"],
+  );
+  const signature = await globalThis.crypto.subtle.sign("HMAC", key, counterBuf);
+  const hmac = new Uint8Array(signature);
   const offset = hmac[hmac.length - 1] & 0x0f;
   const code =
     (((hmac[offset] & 0x7f) << 24) |
@@ -82,23 +101,30 @@ export function generateTotpCode(
   return String(code).padStart(digits, "0");
 }
 
-export function verifyTotpCode(
+function timingSafeEqualText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function verifyTotpCode(
   secretBase32: string,
   codeInput: string,
   timestampMs = Date.now(),
   windowSteps = 1,
-): boolean {
+): Promise<boolean> {
   const clean = codeInput.replace(/\s+/g, "");
   if (!/^\d{6}$/.test(clean)) return false;
 
   for (let offset = -windowSteps; offset <= windowSteps; offset++) {
-    const candidate = generateTotpCode(
+    const candidate = await generateTotpCode(
       secretBase32,
       timestampMs + offset * 30_000,
     );
-    const a = Buffer.from(candidate);
-    const b = Buffer.from(clean);
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+    if (timingSafeEqualText(candidate, clean)) {
       return true;
     }
   }

@@ -1975,33 +1975,25 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    // Online Production Server-Side Pre-Flight Verification
-    if (auth.currentUser) {
-      const idToken = await auth.currentUser.getIdToken();
-      const verifyItems = withPolicy.items.map((it) => {
-        const d = effectiveDrugs.find((x) => x.id === it.drugId);
-        return {
-          drugId: it.drugId,
-          qty: it.qty,
-          unitPriceCents: d?.price ?? 1,
-        };
-      });
-      const preflight = await fetch("/api/pos/verify", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          items: verifyItems,
-          discountCents: withPolicy.discountCents,
-          paidCents: withPolicy.paidCents,
-          maxDiscountPct: effectiveSettings.maxDiscountPct ?? 25,
-        }),
-      });
-      if (!preflight.ok) {
-        const errBody = (await preflight.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || "Server POS verification rejected this sale.");
+    // POS preflight: client-side arithmetic (zero-cost; no server route).
+    // Recompute the total from catalog prices and enforce the discount cap
+    // before the Firestore transaction. Firestore Rules validation on the
+    // sales create + stock checks in completePosSale remain the integrity
+    // boundary, with the audit trail for manager review.
+    {
+      const computedTotal = withPolicy.items.reduce((sum, item) => {
+        const d = effectiveDrugs.find((x) => x.id === item.drugId);
+        return sum + (d ? d.price * item.qty : 0);
+      }, 0);
+      if (withPolicy.discountCents > computedTotal) {
+        throw new Error("Discount exceeds computed total");
+      }
+      const maxDiscountPct = effectiveSettings.maxDiscountPct ?? 25;
+      const maxAllowedDiscount = Math.floor((computedTotal * maxDiscountPct) / 100);
+      if (withPolicy.discountCents > maxAllowedDiscount) {
+        throw new Error(
+          `Discount exceeds configured policy cap of ${maxDiscountPct}% (${maxAllowedDiscount} cents).`,
+        );
       }
     }
 

@@ -1,5 +1,8 @@
 import type { MetadataRoute } from "next";
 
+// Required for output: "export" — emit manifest.webmanifest at build time.
+export const dynamic = "force-static";
+
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
@@ -7,7 +10,7 @@ export default function manifest(): MetadataRoute.Manifest {
     short_name: "Suwa Seva",
     description:
       "Enterprise Pharmacy Point-of-Sale, FEFO Batch Control, Clinical Safety & Offline Inventory Platform by Ravana Tech.",
-    start_url: "/dashboard",
+    start_url: "/dashboard/",
     scope: "/",
     display: "standalone",
     orientation: "any",

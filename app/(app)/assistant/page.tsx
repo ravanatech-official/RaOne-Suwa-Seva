@@ -22,8 +22,12 @@ import {
   buildDeterministicCounseling,
 } from "@/lib/agent-engine";
 import { sanitizeCatalogForAi } from "@/lib/ai-sanitizer";
+import {
+  askGeminiJarvis,
+  generateGeminiBriefing,
+  isGeminiConfigured,
+} from "@/lib/gemini-client";
 import { COMMON_ALLERGY_TAGS, evaluateClinicalSafety } from "@/lib/clinical-safety";
-import { auth } from "@/lib/firebase";
 import {
   buildComplexRegimenSchedule,
   getDeviceCoachingScript,
@@ -81,6 +85,7 @@ export default function AssistantHubPage() {
   const [briefingBody, setBriefingBody] = useState<string | null>(null);
   const [briefingPriorities, setBriefingPriorities] = useState<string[]>([]);
   const [speakingBriefing, setSpeakingBriefing] = useState(false);
+  const [briefingNotice, setBriefingNotice] = useState<string | null>(null);
 
   // Patient Counseling state
   const [selectedDrugIds, setSelectedDrugIds] = useState<string[]>([]);
@@ -164,42 +169,50 @@ export default function AssistantHubPage() {
   async function handleGenerateBriefing() {
     setBriefingLoading(true);
     setActionError(null);
+    setBriefingNotice(null);
 
-    if (isDemo || !isOnline) {
-      const text = buildDeterministicBriefingText(agentDigest, language);
-      setBriefingHeadline(`Morning Briefing · ${settings.branchName}`);
-      setBriefingBody(text);
+    const localBriefing = () => {
+      setBriefingHeadline(`Morning Briefing \u00b7 ${settings.branchName}`);
+      setBriefingBody(buildDeterministicBriefingText(agentDigest, language));
       setBriefingPriorities(
-        agentDigest.topProposals.slice(0, 4).map((p) => `${p.title} — ${p.recommendedAction}`),
+        agentDigest.topProposals.slice(0, 4).map((p) => `${p.title} \u2014 ${p.recommendedAction}`),
       );
+    };
+
+    // Local agent-engine digest is the default; BYOK Gemini narrative is
+    // optional and only when the owner key is configured on this device.
+    if (isDemo || !isOnline || !isGeminiConfigured()) {
+      localBriefing();
+      if (!isDemo && isOnline) {
+        setBriefingNotice(
+          "Cloud AI not configured \u2014 showing the built-in local Morning Watch digest. Add the owner's Gemini API key in Settings for an AI narrative.",
+        );
+      }
       setBriefingLoading(false);
       return;
     }
 
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) throw new Error("Sign in again to generate Morning Briefing.");
-
-      const res = await fetch("/api/ai/agent", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ language, digest: agentDigest }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        headline?: string;
-        briefingText?: string;
-        topPriorities?: string[];
-      };
-      if (!res.ok) throw new Error(data.error || "Failed to generate briefing.");
-      setBriefingHeadline(data.headline || `Morning Briefing · ${settings.branchName}`);
-      setBriefingBody(data.briefingText || buildDeterministicBriefingText(agentDigest, language));
-      setBriefingPriorities(data.topPriorities ?? []);
+      const result = await generateGeminiBriefing({ language, digest: agentDigest });
+      if (!result.ok) {
+        localBriefing();
+        setBriefingNotice(
+          result.unavailable
+            ? "Cloud AI not configured \u2014 showing the built-in local Morning Watch digest."
+            : `Cloud AI unavailable (${result.reason}) \u2014 showing the local digest instead.`,
+        );
+        return;
+      }
+      setBriefingHeadline(result.data.headline || `Morning Briefing \u00b7 ${settings.branchName}`);
+      setBriefingBody(
+        result.data.briefingText || buildDeterministicBriefingText(agentDigest, language),
+      );
+      setBriefingPriorities(result.data.topPriorities);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "Briefing request failed.");
+      localBriefing();
+      setBriefingNotice(
+        e instanceof Error ? e.message : "Briefing request failed \u2014 showing the local digest.",
+      );
     } finally {
       setBriefingLoading(false);
     }
@@ -210,44 +223,17 @@ export default function AssistantHubPage() {
     setSpeakingBriefing(true);
     setActionError(null);
 
-    if (isDemo || !isOnline) {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-US";
-        utter.onend = () => setSpeakingBriefing(false);
-        utter.onerror = () => setSpeakingBriefing(false);
-        window.speechSynthesis.speak(utter);
-      } else {
-        setSpeakingBriefing(false);
-      }
-      return;
-    }
-
-    try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) throw new Error("Authentication required for speech playback.");
-      const res = await fetch("/api/ai/voice", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ action: "speak", text: text.slice(0, 950), language }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        audioBase64?: string;
-        mimeType?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.audioBase64) throw new Error(data.error || "Audio generation failed.");
-      const audio = new Audio(`data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`);
-      audio.onended = () => setSpeakingBriefing(false);
-      audio.onerror = () => setSpeakingBriefing(false);
-      await audio.play();
-    } catch (e) {
+    // Voice playback is the browser Web Speech API (free, no server TTS).
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-US";
+      utter.onend = () => setSpeakingBriefing(false);
+      utter.onerror = () => setSpeakingBriefing(false);
+      window.speechSynthesis.speak(utter);
+    } else {
       setSpeakingBriefing(false);
-      setActionError(e instanceof Error ? e.message : "Audio playback failed.");
+      setActionError("Speech playback is not available in this browser.");
     }
   }
 
@@ -256,44 +242,33 @@ export default function AssistantHubPage() {
     setActionError(null);
     setCopiedCounseling(false);
 
-    if (isDemo || !isOnline || selectedDrugs.length === 0) {
-      setCounselingText(
-        buildDeterministicCounseling(selectedDrugs, selectedAllergies, language),
-      );
+    const localCounseling = () =>
+      buildDeterministicCounseling(selectedDrugs, selectedAllergies, language);
+
+    // Deterministic local counseling is the default; BYOK Gemini is optional.
+    if (isDemo || !isOnline || selectedDrugs.length === 0 || !isGeminiConfigured()) {
+      setCounselingText(localCounseling());
       setCounselingLoading(false);
       return;
     }
 
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) throw new Error("Sign in again to generate counseling.");
-      const res = await fetch("/api/ai/jarvis", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          mode: "counseling",
-          language,
-          allergies: selectedAllergies,
-          cartNames: selectedDrugs.map((d) => d.name),
-          catalog: sanitizeCatalogForAi(selectedDrugs),
-          query: `Provide clear patient counseling directions and drug-safety cautions for: ${selectedDrugs
-            .map((d) => d.name)
-            .join(", ")}`,
-        }),
+      const result = await askGeminiJarvis({
+        mode: "counseling",
+        language,
+        allergies: selectedAllergies,
+        cartNames: selectedDrugs.map((d) => d.name),
+        catalog: sanitizeCatalogForAi(selectedDrugs),
+        query: `Provide clear patient counseling directions and drug-safety cautions for: ${selectedDrugs
+          .map((d) => d.name)
+          .join(", ")}`,
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        replyText?: string;
-        error?: string;
-      };
-      if (!res.ok) throw new Error(data.error || "Counseling generation failed.");
-      setCounselingText(
-        data.replyText ||
-          buildDeterministicCounseling(selectedDrugs, selectedAllergies, language),
-      );
+      setCounselingText(result.ok && result.data.replyText ? result.data.replyText : localCounseling());
+      if (!result.ok && !result.unavailable) {
+        setActionError(`Cloud AI unavailable (${result.reason}) \u2014 showing local counseling.`);
+      }
     } catch (e) {
+      setCounselingText(localCounseling());
       setActionError(e instanceof Error ? e.message : "Failed to generate counseling.");
     } finally {
       setCounselingLoading(false);
@@ -592,6 +567,12 @@ export default function AssistantHubPage() {
           <div className="rounded-xl border border-[#14396b] bg-[#04142b] p-4 text-sm leading-relaxed text-sky-100 whitespace-pre-line">
             {briefingBody || buildDeterministicBriefingText(agentDigest, language)}
           </div>
+
+          {briefingNotice && (
+            <p className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+              {briefingNotice}
+            </p>
+          )}
 
           {briefingPriorities.length > 0 && (
             <div className="space-y-2">

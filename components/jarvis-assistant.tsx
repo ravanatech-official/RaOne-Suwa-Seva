@@ -22,7 +22,11 @@ import {
   detectPromptInjectionAttempt,
   sanitizeCatalogForAi,
 } from "@/lib/ai-sanitizer";
-import { auth } from "@/lib/firebase";
+import {
+  askGeminiJarvis,
+  isGeminiConfigured,
+  transcribeAudioWithGemini,
+} from "@/lib/gemini-client";
 import {
   getCachedJarvisReply,
   getScreenAwareJarvisPrompts,
@@ -38,6 +42,7 @@ interface JarvisTurn {
   text: string;
   navigatePath?: string;
   addToCartItems?: JarvisCartQueueItem[];
+  modelUsed?: string;
 }
 
 const QUICK_STARTERS: { label: string; query: string }[] = [
@@ -191,7 +196,7 @@ export function JarvisAssistant() {
       localResult.intent === "STAFF_QUIZ" ||
       localResult.intent === "BONUS_MATH";
 
-    if (isDemo || !isOnline || forceLocal || isDeterministicPriority) {
+    if (isDemo || !isOnline || forceLocal || isDeterministicPriority || !isGeminiConfigured()) {
       const replyTurnId = nextTurnId("a");
       setTurns((prev) => [
         ...prev,
@@ -224,47 +229,44 @@ export function JarvisAssistant() {
 
     setLoading(true);
     try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) throw new Error("Sign in again to use Live J.A.R.V.I.S.");
-
-      const res = await fetch("/api/ai/jarvis", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          query: clean,
-          mode: "command",
-          language,
-          lastReferencedDrugName: lastDrugName,
-          catalog: sanitizeCatalogForAi(drugsWithStock),
-          summaryContext: buildDeterministicBriefingText(agentDigest, language),
-        }),
+      // Optional BYOK Gemini, direct from the browser with the owner's key.
+      const result = await askGeminiJarvis({
+        query: clean,
+        mode: "command",
+        language,
+        lastReferencedDrugName: lastDrugName,
+        catalog: sanitizeCatalogForAi(drugsWithStock),
+        summaryContext: buildDeterministicBriefingText(agentDigest, language),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        replyText?: string;
-        navigatePath?: string;
-        addToCartItems?: JarvisCartQueueItem[];
-        model?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || "J.A.R.V.I.S request failed.");
+      if (!result.ok) {
+        // Graceful-off / failure: answer with the local skills engine.
+        if (!result.unavailable) {
+          setError(`Cloud AI unavailable (${result.reason}) \u2014 answered locally.`);
+        }
+        setTurns((prev) => [
+          ...prev,
+          {
+            id: nextTurnId("a"),
+            role: "assistant",
+            text: localResult.replyText,
+            navigatePath: localResult.navigatePath,
+            addToCartItems: localResult.addToCartItems,
+          },
+        ]);
+        return;
       }
 
-      const replyText = data.replyText || "Done.";
+      const replyText = result.data.replyText || "Done.";
       setCachedJarvisReply(cacheKey, replyText);
-      const replyTurnId = nextTurnId("a");
       setTurns((prev) => [
         ...prev,
         {
-          id: replyTurnId,
+          id: nextTurnId("a"),
           role: "assistant",
           text: replyText,
-          navigatePath: data.navigatePath,
-          addToCartItems: data.addToCartItems,
-          modelUsed: data.model,
+          navigatePath: result.data.navigatePath,
+          addToCartItems: result.data.addToCartItems,
+          modelUsed: result.model,
         },
       ]);
     } catch (e) {
@@ -285,39 +287,44 @@ export function JarvisAssistant() {
       return;
     }
 
-    if (isDemo) {
-      type SpeechRecognitionCtor = new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onerror: () => void;
-        onend: () => void;
-        start: () => void;
+    // Default: browser Web Speech API (free). BYOK Gemini transcription is
+    // only a fallback when SpeechRecognition is unavailable.
+    type SpeechRecognitionCtor = new () => {
+      lang: string;
+      interimResults: boolean;
+      onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onerror: () => void;
+      onend: () => void;
+      start: () => void;
+    };
+    const w = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const Recognition = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (Recognition) {
+      const rec = new Recognition();
+      rec.lang = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-US";
+      rec.interimResults = false;
+      setRecording(true);
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript ?? "";
+        setRecording(false);
+        if (transcript.trim()) void submitQuery(transcript);
       };
-      const w = window as unknown as {
-        SpeechRecognition?: SpeechRecognitionCtor;
-        webkitSpeechRecognition?: SpeechRecognitionCtor;
+      rec.onerror = () => {
+        setRecording(false);
+        setError("Voice capture unavailable in this browser. Type or tap a quick command.");
       };
-      const Recognition = w.SpeechRecognition || w.webkitSpeechRecognition;
-      if (Recognition) {
-        const rec = new Recognition();
-        rec.lang = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-US";
-        rec.interimResults = false;
-        setRecording(true);
-        rec.onresult = (ev) => {
-          const transcript = ev.results?.[0]?.[0]?.transcript ?? "";
-          setRecording(false);
-          if (transcript.trim()) void submitQuery(transcript);
-        };
-        rec.onerror = () => {
-          setRecording(false);
-          setError("Voice capture unavailable in this browser. Type or tap a quick command.");
-        };
-        rec.onend = () => setRecording(false);
-        rec.start();
-        return;
-      }
-      setError("Demo Sandbox uses text/quick-actions if browser Web Speech API is unavailable.");
+      rec.onend = () => setRecording(false);
+      rec.start();
+      return;
+    }
+
+    if (!isGeminiConfigured()) {
+      setError(
+        "Voice input needs the browser Web Speech API (try Chrome) or the owner's Gemini API key in Settings. Type or tap a quick command instead.",
+      );
       return;
     }
 
@@ -347,29 +354,22 @@ export function JarvisAssistant() {
           const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
           setLoading(true);
           try {
-            const idToken = await auth.currentUser?.getIdToken();
-            if (!idToken) throw new Error("Sign in required for voice transcription.");
-            const res = await fetch("/api/ai/voice", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${idToken}`,
-              },
-              body: JSON.stringify({
-                action: "transcribe",
-                audioBase64: base64,
-                mimeType,
-                language,
-              }),
+            const result = await transcribeAudioWithGemini({
+              audioBase64: base64,
+              mimeType,
+              language,
             });
-            const data = (await res.json().catch(() => ({}))) as {
-              transcript?: string;
-              error?: string;
-            };
-            if (!res.ok) throw new Error(data.error || "Voice transcription failed.");
             setLoading(false);
-            if (data.transcript?.trim()) {
-              await submitQuery(data.transcript.trim());
+            if (!result.ok) {
+              setError(
+                result.unavailable
+                  ? "Cloud AI is not configured for voice transcription. Type or tap a quick command."
+                  : result.reason,
+              );
+              return;
+            }
+            if (result.data.trim()) {
+              await submitQuery(result.data.trim());
             }
           } catch (err) {
             setLoading(false);
@@ -393,46 +393,17 @@ export function JarvisAssistant() {
     setError(null);
     setSpeakingId(turn.id);
 
-    if (isDemo || !isOnline) {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(turn.text);
-        utter.lang = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-US";
-        utter.onend = () => setSpeakingId(null);
-        utter.onerror = () => setSpeakingId(null);
-        window.speechSynthesis.speak(utter);
-      } else {
-        setSpeakingId(null);
-      }
-      return;
-    }
-
-    try {
-      const idToken = await auth.currentUser?.getIdToken();
-      if (!idToken) throw new Error("Authentication required for voice playback.");
-      const res = await fetch("/api/ai/voice", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ action: "speak", text: turn.text.slice(0, 950), language }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        audioBase64?: string;
-        mimeType?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.audioBase64) {
-        throw new Error(data.error || "Audio generation unavailable.");
-      }
-      const audio = new Audio(`data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`);
-      audio.onended = () => setSpeakingId(null);
-      audio.onerror = () => setSpeakingId(null);
-      await audio.play();
-    } catch (e) {
+    // Voice playback is the browser Web Speech API (free, no server TTS).
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(turn.text);
+      utter.lang = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-US";
+      utter.onend = () => setSpeakingId(null);
+      utter.onerror = () => setSpeakingId(null);
+      window.speechSynthesis.speak(utter);
+    } else {
       setSpeakingId(null);
-      setError(e instanceof Error ? e.message : "Voice playback failed.");
+      setError("Speech playback is not available in this browser.");
     }
   }
 

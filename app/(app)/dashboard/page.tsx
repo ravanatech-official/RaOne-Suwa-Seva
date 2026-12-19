@@ -18,6 +18,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { usePharmacy } from "@/components/firebase-provider";
+import { buildDeterministicBriefingText } from "@/lib/agent-engine";
 import { formatChangesInline, parseChanges } from "@/lib/audit-diff";
 import { formatMoney } from "@/lib/money";
 import { Button, Card, PageHeader, StatusText } from "@/components/ui";
@@ -85,12 +86,38 @@ export default function DashboardPage() {
     auditEvents,
     unreadAuditCount,
     aiProposals,
+    agentDigest,
     seedStarterPharmacyCatalog,
   } = usePharmacy();
   const pendingProposalsCount = aiProposals.filter((p) => p.status === "PENDING").length;
   const [nowMs] = useState(() => Date.now());
   const [seeding, setSeeding] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
+  // Morning Watch (zero-cost cron replacement): in-app digest card shown to
+  // managers on first dashboard visit each day, computed locally from the
+  // agent digest. Deferred: no unattended 06:00 push — that would need a
+  // GitHub Actions schedule (data-free reminder or a read-only service
+  // account + secrets, a trust expansion for the owner to approve).
+  const [morningWatchDismissed, setMorningWatchDismissed] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      return window.localStorage.getItem("suwa-seva:morning-watch-seen") === today;
+    } catch {
+      return false;
+    }
+  });
+  function dismissMorningWatch() {
+    setMorningWatchDismissed(true);
+    try {
+      window.localStorage.setItem(
+        "suwa-seva:morning-watch-seen",
+        new Date().toISOString().slice(0, 10),
+      );
+    } catch {
+      // dismissal is best-effort only
+    }
+  }
 
   const metrics = useMemo(() => {
     const startOfToday = new Date(nowMs);
@@ -202,6 +229,38 @@ export default function DashboardPage() {
       {seedError && (
         <Card className="mb-4 border-rose-400/35 bg-rose-500/15 p-3.5 text-sm text-rose-200">
           {seedError}
+        </Card>
+      )}
+
+      {isManager && !morningWatchDismissed && (
+        <Card className="mb-5 border-brand-400/35 bg-[#061c3d]/90 px-4 py-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-brand-400/35 bg-brand-600/25 text-brand-300">
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-sky-50">
+                  Morning Watch · {settings.branchName}
+                </p>
+                <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-sky-300/85">
+                  {buildDeterministicBriefingText(agentDigest, "en")}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Link
+                href="/assistant"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-brand-400/35 bg-brand-600/25 px-3 py-1.5 text-xs font-medium text-sky-50 transition hover:bg-brand-600/40 whitespace-nowrap"
+              >
+                Open Assistant
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
+              <Button type="button" variant="secondary" onClick={dismissMorningWatch}>
+                Dismiss for today
+              </Button>
+            </div>
+          </div>
         </Card>
       )}
 

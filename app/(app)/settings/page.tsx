@@ -15,7 +15,22 @@ import {
 import { ManagerGuard } from "@/components/auth-gate";
 import { usePharmacy } from "@/components/firebase-provider";
 import { StepUpAuthModal } from "@/components/security-overlays";
+import QRCode from "qrcode";
 import { auth, FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID } from "@/lib/firebase";
+import {
+  clearGeminiSettings,
+  DEFAULT_GEMINI_MODEL,
+  getGeminiModel,
+  isGeminiConfigured,
+  isGeminiKeyRemembered,
+  saveGeminiSettings,
+} from "@/lib/gemini-client";
+import {
+  buildOtpAuthUri,
+  generateTotpSecret,
+  verifyTotpCode,
+} from "@/lib/totp";
+import { sendWebhookAlert } from "@/lib/webhook-client";
 import { fromCents, SUPPORTED_CURRENCIES, toCents } from "@/lib/money";
 import { FIELD_LIMITS, PharmacySettings } from "@/lib/pharmacy-types";
 import {
@@ -170,40 +185,28 @@ function SettingsForm({
       setWebhookStatus("Enter an HTTPS Slack / Discord / Teams webhook URL first.");
       return;
     }
-    if (isDemo || !auth.currentUser) {
+    if (isDemo) {
       setWebhookStatus(
-        "Demo Sandbox note: live outbound SSRF-protected webhooks dispatch only in authenticated production mode.",
+        "Demo Sandbox note: live webhook alerts dispatch only in authenticated production mode.",
       );
       return;
     }
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      const res = await fetch("/api/alerts/webhook", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          webhookUrl: webhookUrl.trim(),
-          action: "SETTINGS_WEBHOOK_TEST",
-          actorName: auth.currentUser.displayName || auth.currentUser.email || "Manager",
-          description: "Test alert from RaOne Suwa Seva Governance Console.",
-          target: branchName,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        delivered?: boolean;
-        error?: string;
-      };
-      setWebhookStatus(
-        res.ok && data.delivered
-          ? "Test alert delivered successfully."
-          : data.error || "Webhook endpoint did not return 2xx.",
-      );
-    } catch {
-      setWebhookStatus("Failed to reach /api/alerts/webhook.");
-    }
+    // Direct browser dispatch (no server proxy): delivery may be
+    // unconfirmed when the endpoint blocks CORS (e.g. Slack).
+    const result = await sendWebhookAlert({
+      webhookUrl: webhookUrl.trim(),
+      action: "SETTINGS_WEBHOOK_TEST",
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || "Manager",
+      description: "Test alert from RaOne Suwa Seva Governance Console.",
+      target: branchName,
+    });
+    setWebhookStatus(
+      result.confirmed
+        ? "Test alert delivered successfully."
+        : result.sent
+          ? "Test alert sent (unconfirmed \u2014 the endpoint does not allow reading the response; check the channel). The audit log remains the record."
+          : result.error || "Webhook dispatch failed.",
+    );
   }
 
   return (
@@ -395,6 +398,11 @@ function SettingsForm({
           {webhookStatus && (
             <p className="text-xs text-sky-200/85">{webhookStatus}</p>
           )}
+          <p className="text-[11px] text-sky-300/65">
+            Alerts are sent directly from this browser (no server proxy), so delivery can be
+            unconfirmed. The Firestore audit log is the system of record. This URL is readable
+            by signed-in staff — treat it as semi-public and rotate it if leaked.
+          </p>
         </div>
 
         {error && (
@@ -440,7 +448,6 @@ function SecurityPinAndTotpPanel() {
 
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [totpProof, setTotpProof] = useState<string | null>(null);
   const [totpCode, setTotpCode] = useState("");
   const [totpMsg, setTotpMsg] = useState<string | null>(null);
   const [totpBusy, setTotpBusy] = useState(false);
@@ -474,30 +481,18 @@ function SecurityPinAndTotpPanel() {
     }
     setTotpBusy(true);
     try {
-      const token = await auth.currentUser.getIdToken();
-      const res = await fetch("/api/security/totp", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ action: "setup" }),
-      });
-      const data = (await res.json()) as {
-        secret?: string;
-        qrDataUrl?: string;
-        proof?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.secret || !data.qrDataUrl) {
-        setTotpMsg(data.error || "Could not initialize 2FA enrollment.");
-        return;
-      }
-      setTotpSecret(data.secret);
-      setQrDataUrl(data.qrDataUrl);
-      setTotpProof(data.proof ?? null);
+      // Generated entirely on this device (WebCrypto); the secret is shown
+      // once and never stored. Enrollment only \u2014 login does not check TOTP.
+      const secret = generateTotpSecret();
+      const accountName = auth.currentUser.email || profile?.email || "staff";
+      const qr = await QRCode.toDataURL(
+        buildOtpAuthUri({ secret, accountName }),
+        { width: 240, margin: 1 },
+      );
+      setTotpSecret(secret);
+      setQrDataUrl(qr);
     } catch {
-      setTotpMsg("Failed to contact /api/security/totp.");
+      setTotpMsg("Could not initialize 2FA enrollment on this device.");
     } finally {
       setTotpBusy(false);
     }
@@ -509,30 +504,18 @@ function SecurityPinAndTotpPanel() {
     setTotpBusy(true);
     setTotpMsg(null);
     try {
-      const token = await auth.currentUser.getIdToken();
-      const res = await fetch("/api/security/totp", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          action: "verify",
-          secret: totpSecret,
-          code: totpCode.trim(),
-          proof: totpProof ?? undefined,
-        }),
-      });
-      const data = (await res.json()) as { valid?: boolean; error?: string };
-      if (!res.ok || !data.valid) {
-        setTotpMsg(data.error || "Invalid 6-digit authenticator code.");
+      const valid = await verifyTotpCode(totpSecret, totpCode.trim());
+      if (!valid) {
+        setTotpMsg("Invalid 6-digit authenticator code.");
         return;
       }
       await updateMySecurityProfile({ totpEnabled: true });
       setTotpSecret(null);
       setQrDataUrl(null);
       setTotpCode("");
-      setTotpMsg("Authenticator 2FA verified and enabled on your profile.");
+      setTotpMsg(
+        "Authenticator enrollment verified on your profile. Note: this is enrollment only \u2014 sign-in still uses Firebase Auth, TOTP is not checked at login.",
+      );
     } finally {
       setTotpBusy(false);
     }
@@ -635,6 +618,119 @@ function SecurityPinAndTotpPanel() {
   );
 }
 
+
+function GeminiByokPanel() {
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState(() =>
+    typeof window === "undefined" ? DEFAULT_GEMINI_MODEL : getGeminiModel(),
+  );
+  const [remember, setRemember] = useState(() =>
+    typeof window === "undefined" ? false : isGeminiKeyRemembered(),
+  );
+  const [configured, setConfigured] = useState(() =>
+    typeof window === "undefined" ? false : isGeminiConfigured(),
+  );
+  const [msg, setMsg] = useState<string | null>(null);
+
+  function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!apiKey.trim() && !configured) {
+      setMsg("Paste the pharmacy owner's Gemini API key first, or leave cloud AI off.");
+      return;
+    }
+    saveGeminiSettings({
+      apiKey: apiKey.trim(),
+      model,
+      rememberOnDevice: remember,
+    });
+    setApiKey("");
+    setConfigured(isGeminiConfigured());
+    setMsg(
+      remember
+        ? "Owner Gemini key saved on this device (localStorage). Anyone with access to this browser profile can use it \u2014 clear it on shared PCs."
+        : "Owner Gemini key saved for this browser session only (sessionStorage). It clears when the tab/browser session ends.",
+    );
+  }
+
+  function handleClear() {
+    clearGeminiSettings();
+    setApiKey("");
+    setConfigured(false);
+    setRemember(false);
+    setMsg("Cloud AI turned off on this device. Local engines keep working as before.");
+  }
+
+  return (
+    <Card className="p-6 space-y-4">
+      <div className="flex items-center justify-between border-b border-[#11305c] pb-3">
+        <div className="flex items-center gap-2.5">
+          <KeyRound className="h-5 w-5 text-brand-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-sky-50">
+              Cloud AI (Optional, Owner&apos;s Own Gemini Key)
+            </h2>
+            <p className="text-xs text-sky-300/70">
+              Off by default — local J.A.R.V.I.S skills, agent proposals and clinical checks
+              always work without it
+            </p>
+          </div>
+        </div>
+        <StatusText tone={configured ? "success" : "neutral"}>
+          {configured ? "Cloud AI On (this device)" : "Cloud AI Off"}
+        </StatusText>
+      </div>
+
+      <form onSubmit={handleSave} className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            label={configured ? "Replace Gemini API Key" : "Gemini API Key (owner's own)"}
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="Paste key \u2014 stored on this device only"
+          />
+          <Input
+            label="Gemini Model ID"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={DEFAULT_GEMINI_MODEL}
+          />
+        </div>
+        <label className="flex items-center gap-2 text-xs font-medium text-sky-100">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => setRemember(e.target.checked)}
+            className="rounded border-[#1a4885]"
+          />
+          Remember on this device (localStorage) — leave off on shared pharmacy PCs
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" variant="secondary">
+            <Save className="h-4 w-4 text-brand-300" />
+            Save Key on This Device
+          </Button>
+          {configured && (
+            <Button type="button" variant="secondary" onClick={handleClear}>
+              Turn Off Cloud AI
+            </Button>
+          )}
+        </div>
+      </form>
+
+      <p className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+        Warning: the key never leaves this device except in direct calls from this browser to
+        Google (generativelanguage.googleapis.com) — it is not saved to Firestore or shared
+        with other terminals. Usage counts against the owner&apos;s Gemini quota/billing and
+        Google&apos;s data-use terms; prescription images sent for OCR contain patient data, so
+        only enable this if the owner accepts those terms. Default storage is session-only.
+      </p>
+      {msg && <p className="text-xs text-sky-200/85">{msg}</p>}
+    </Card>
+  );
+}
+
 function SettingsView() {
   const {
     isAuthorized,
@@ -685,6 +781,8 @@ function SettingsView() {
           </Card>
 
           <SecurityPinAndTotpPanel />
+
+          <GeminiByokPanel />
         </div>
 
         <div className="space-y-6">

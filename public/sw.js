@@ -1,9 +1,9 @@
-const CACHE_NAME = "raone-suwa-seva-v1";
+const CACHE_NAME = "raone-suwa-seva-v2";
 const APP_SHELL = [
   "/",
-  "/login",
-  "/dashboard",
-  "/pos",
+  "/login/",
+  "/dashboard/",
+  "/pos/",
   "/pwa-192x192.png",
   "/pwa-512x512.png",
   "/apple-touch-icon.png",
@@ -64,7 +64,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req).then((c) => c || caches.match("/dashboard"))),
+        .catch(() => caches.match(req).then((c) => c || caches.match("/dashboard/"))),
     );
   }
 });
