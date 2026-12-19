@@ -120,5 +120,5 @@ jobs:
       - name: Deploy Firebase Hosting (raone-suwa-seva site only)
         run: firebase deploy --only "hosting:${{ env.HOSTING_SITE }}" --project "${{ env.GCP_PROJECT_ID }}" --non-interactive
 
-      - name: Deploy Firestore rules & indexes (suwaseva-db only)
-        run: firebase deploy --only firestore --project "${{ env.GCP_PROJECT_ID }}" --non-interactive
+      - name: Deploy Firestore rules (suwaseva-db only)
+        run: firebase deploy --only firestore:rules --project "${{ env.GCP_PROJECT_ID }}" --non-interactive
